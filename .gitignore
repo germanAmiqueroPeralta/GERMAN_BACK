@@ -20,3 +20,7 @@ uploads/
 
 # Reportes de pruebas
 reporte-pruebas.xml
+
+# Reporte de cobertura
+coverage/
+.coverage

@@ -1,0 +1,19 @@
+# Configuracion del reporte de cobertura (pytest --cov).
+[run]
+source = src
+branch = true
+omit =
+    */__init__.py
+    */seeders/*
+
+[report]
+show_missing = false
+skip_empty = true
+precision = 1
+
+[html]
+directory = coverage/html
+title = SICNA backend - cobertura de pruebas
+
+[xml]
+output = coverage/coverage.xml
