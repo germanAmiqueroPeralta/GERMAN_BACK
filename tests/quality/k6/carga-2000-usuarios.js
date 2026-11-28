@@ -34,6 +34,9 @@ const PADRE = { username: __ENV.GUARDIAN_USER || "usuario", password: __ENV.GUAR
 const errores = new Rate("errores_funcionales");
 
 const at = (fraction) => Math.max(1, Math.round(MAX_VUS * fraction));
+// RAPIDO=1 acorta cada etapa al 10 % (unos 60 s en total) para demostraciones en vivo.
+const SPEED = __ENV.RAPIDO ? 0.1 : 1;
+const d = (seconds) => `${Math.max(1, Math.round(seconds * SPEED))}s`;
 
 export const options = {
   scenarios: {
@@ -42,13 +45,13 @@ export const options = {
       startVUs: 0,
       // Escalones: sube y se mantiene en cada nivel para medir donde empieza a degradarse.
       stages: [
-        { duration: "30s", target: at(0.05) }, { duration: "30s", target: at(0.05) },   //   100 VU
-        { duration: "30s", target: at(0.125) }, { duration: "30s", target: at(0.125) }, //   250 VU
-        { duration: "30s", target: at(0.25) }, { duration: "60s", target: at(0.25) },   //   500 VU
-        { duration: "30s", target: at(0.5) }, { duration: "60s", target: at(0.5) },     // 1 000 VU
-        { duration: "30s", target: at(0.75) }, { duration: "60s", target: at(0.75) },   // 1 500 VU
-        { duration: "30s", target: at(1) }, { duration: "120s", target: at(1) },        // 2 000 VU sostenidos
-        { duration: "30s", target: 0 },                                                  // bajada
+        { duration: d(30), target: at(0.05) }, { duration: d(30), target: at(0.05) },   //   100 VU
+        { duration: d(30), target: at(0.125) }, { duration: d(30), target: at(0.125) }, //   250 VU
+        { duration: d(30), target: at(0.25) }, { duration: d(60), target: at(0.25) },   //   500 VU
+        { duration: d(30), target: at(0.5) }, { duration: d(60), target: at(0.5) },     // 1 000 VU
+        { duration: d(30), target: at(0.75) }, { duration: d(60), target: at(0.75) },   // 1 500 VU
+        { duration: d(30), target: at(1) }, { duration: d(120), target: at(1) },        // 2 000 VU sostenidos
+        { duration: d(30), target: 0 },                                                  // bajada
       ],
       gracefulRampDown: "30s",
     },
