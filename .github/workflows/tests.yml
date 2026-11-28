@@ -22,12 +22,31 @@ jobs:
         run: pip install --require-hashes -r requirements.txt
       - name: Instalar dependencias de pruebas
         run: pip install -r requirements-dev.txt
-      - name: Ejecutar pruebas unitarias y de API
-        run: python -m pytest --junitxml=reporte-pruebas.xml
+      - name: Ejecutar pruebas unitarias, de API y de arquitectura (con cobertura)
+        run: python -m pytest --junitxml=reporte-pruebas.xml --cov --cov-report=term --cov-report=html --cov-report=xml
+      - name: Resumen de cobertura
+        if: always()
+        run: |
+          {
+            echo "## Cobertura de pruebas (backend)"
+            echo
+            echo '```'
+            python -m coverage report --format=text | tail -n 1
+            echo '```'
+            echo
+            echo "El reporte HTML completo esta en el artefacto **cobertura-backend**."
+          } >> "$GITHUB_STEP_SUMMARY"
       - name: Guardar reporte de pruebas
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: reporte-pruebas-backend
           path: reporte-pruebas.xml
+          retention-days: 30
+      - name: Guardar reporte de cobertura (HTML y XML)
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: cobertura-backend
+          path: coverage/
           retention-days: 30
