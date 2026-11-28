@@ -6,6 +6,15 @@ from .claim_validate_service import validate_claim
 
 
 async def create(claim: Claim) -> Claim:
+    if claim.child_id is None:
+        # Nino de HIS-MINSA: quien llama ya verifico que es hijo del padre (portal).
+        if not claim.his_document:
+            raise ClaimValidationError("Indica el nino del reclamo")
+        claim.child_dni = claim.child_dni or claim.his_document
+        claim.child_identifier = claim.child_identifier or claim.his_document
+        await validate_claim(claim, None)
+        return await claimRepository.create(claim)
+
     child = await childService.get_by_id(claim.child_id)
 
     if child is None:

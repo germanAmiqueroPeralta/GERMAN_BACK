@@ -13,11 +13,12 @@ import asyncio
 
 from src.core.config.config import config
 from src.core.db import audit_chain
-from src.core.db.connection import get_connection
+from src.core.db.connection import close_pool, get_connection
 from src.core.http.exception_handlers import register_exception_handlers
 from src.core.logger.logger import logger
 from src.core.storage.file_storage import secure_existing_files
 from src.modules.audit_log.handlers.audit_log_verify_handler import verify_and_alert
+from src.modules.his.services.his_coverage_service import coverage_loop
 from src.core.routes.routes import router as api_router
 from src.core.security.auth_middleware import AuthMiddleware
 from src.core.security.security_headers import SecurityHeadersMiddleware
@@ -40,8 +41,11 @@ async def lifespan(app: FastAPI):
     except Exception as err:
         logger.error(f"No se pudo verificar la cadena de auditoria: {err}")
     sealer = asyncio.create_task(audit_chain.seal_loop(verify_and_alert))
+    coverage = asyncio.create_task(coverage_loop())
     yield
     sealer.cancel()
+    coverage.cancel()
+    await close_pool()
 
 
 docs = not config.is_production

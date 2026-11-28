@@ -17,3 +17,6 @@ uploads/
 
 # Logs
 *.log
+
+# Reportes de pruebas
+reporte-pruebas.xml

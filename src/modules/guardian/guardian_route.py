@@ -12,8 +12,8 @@ router = APIRouter(prefix="/guardians", tags=["guardians"])
 
 
 @router.post("", dependencies=[Depends(require_permission("guardian.post"))])
-async def create_guardian(body: GuardianCreateRequest):
-    return await guardianHandler.create(body)
+async def create_guardian(request: Request, body: GuardianCreateRequest):
+    return await guardianHandler.create(body, request)
 
 
 @router.get("", dependencies=[Depends(require_permission("guardian.get"))])

@@ -26,5 +26,5 @@ async def update_guardian_his_child(guardian_id: str, document_number: str, body
 
 
 @router.delete("/{guardian_id}/{document_number}", dependencies=[Depends(require_permission("guardian_his_child.delete"))])
-async def delete_guardian_his_child(guardian_id: str, document_number: str):
-    return await guardianHisChildHandler.delete(guardian_id, document_number)
+async def delete_guardian_his_child(request: Request, guardian_id: str, document_number: str):
+    return await guardianHisChildHandler.delete(guardian_id, document_number, request)

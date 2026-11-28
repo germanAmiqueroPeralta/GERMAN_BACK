@@ -8,6 +8,7 @@ from ...child_guardian.repositories.child_guardian_repositories import childGuar
 from ...guardian_his_child.domain.guardian_his_child_domain import GuardianHisChild
 from ...guardian_his_child.repositories.guardian_his_child_repositories import guardianHisChildRepository
 from ...his.domain.his_domain import HisChild
+from ...guardian_his_child.services.guardian_his_child_sync_service import safe_sync_from_his
 from ...his.services.his_service import hisService
 from ..domain.guardian_domain import Guardian
 from ..domain.guardian_errors import GuardianChildNotFoundError, GuardianConflictError
@@ -62,6 +63,28 @@ def pending_summary(identifier: str, relationship: str) -> dict:
     }
 
 
+def verified_summary(identifier: str, relationship: str) -> dict:
+    tail = identifier.strip()[-4:]
+    return {
+        "status": "verified",
+        "identifier": f"****{tail}",
+        "relationship": relationship,
+        "message": "HIS-MINSA confirma que eres su padre, madre o apoderado: ya puedes ver su seguimiento",
+    }
+
+
+async def his_confirmed_relationship(guardian_dni: str | None, child: Child | HisChild) -> str | None:
+    """Si HIS registra a este DNI como madre, padre o apoderado del nino, devuelve ese parentesco.
+
+    Ademas del DNI del adulto, quien se registra ya probo conocer el documento y la fecha de
+    nacimiento del nino; con las dos cosas el vinculo se aprueba sin esperar al establecimiento.
+    """
+    if not guardian_dni or not isinstance(child, HisChild):
+        return None
+    his_guardian = await hisService.confirm_guardian(guardian_dni, child.document_number)
+    return his_guardian.relationship if his_guardian else None
+
+
 async def attach_child(guardian: Guardian, child: Child | HisChild, relationship: str, verified: bool = True) -> dict:
     if isinstance(child, HisChild):
         created = await guardianHisChildRepository.create(
@@ -104,10 +127,15 @@ async def link_child_self_service(
     guardian: Guardian, identifier: str, birth_date: date, relationship: str, ip: str | None
 ) -> dict:
     child = await find_child_self_service(identifier, birth_date, ip, guardian.user_id)
+    his_relationship = await his_confirmed_relationship(guardian.dni, child)
 
     try:
-        await attach_child(guardian, child, relationship, verified=False)
+        await attach_child(guardian, child, his_relationship or relationship, verified=his_relationship is not None)
     except GuardianConflictError:
         pass
 
+    if his_relationship:
+        # HIS lo confirmo con este hijo: se le vinculan tambien todos sus otros hijos de HIS.
+        await safe_sync_from_his(guardian)
+        return verified_summary(identifier, his_relationship)
     return pending_summary(identifier, relationship)

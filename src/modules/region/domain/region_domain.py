@@ -9,6 +9,8 @@ class Region:
     name: str
     health_network: Optional[str] = None
     active: bool = True
+    # Codigo de la micro red en HIS-MINSA (DISA-RED-MICRORED) si se sincroniza con HIS.
+    his_code: Optional[str] = None
 
     @classmethod
     def from_row(cls, row) -> "Region":
@@ -17,6 +19,7 @@ class Region:
             name=row["name"],
             health_network=row["health_network"],
             active=row["active"],
+            his_code=row.get("his_code"),
         )
 
     def to_dict(self) -> dict:
@@ -25,4 +28,5 @@ class Region:
             "name": self.name,
             "health_network": self.health_network,
             "active": self.active,
+            "his_code": self.his_code,
         }

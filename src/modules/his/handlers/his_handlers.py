@@ -4,6 +4,8 @@ from ....core.db.sqlserver import SqlServerUnavailableError
 from ....core.http.error import error
 from ....core.http.succes import success
 from ....core.http.uuid_param import InvalidUUIDError, parse_uuid
+from ...guardian.services.guardians_service import guardianService
+from ...guardian_his_child.services.guardian_his_child_sync_service import safe_sync_from_his
 from ...guardian_his_child.services.guardian_his_children_service import guardianHisChildService
 from ..services.his_service import hisService
 
@@ -20,6 +22,7 @@ async def child_handler(document_number: str):
 
         child = data["children"][0]
         links = await guardianHisChildService.get_all(None, document_number)
+        his_guardians = (await hisService.guardians_of([document_number])).get(document_number, [])
         return success(
             200,
             "Nino encontrado en HIS-MINSA",
@@ -28,6 +31,7 @@ async def child_handler(document_number: str):
                 "controls": data["controls"],
                 "attentions": data["attentions"].get(child["id"], []),
                 "links": [link.to_dict() for link in links],
+                "his_guardians": [guardian.to_dict() for guardian in his_guardians],
             },
         )
 
@@ -40,9 +44,26 @@ async def child_handler(document_number: str):
 
 async def guardian_handler(guardian_id: str):
     try:
-        links = await guardianHisChildService.get_all(parse_uuid(guardian_id, "guardian_id"), None)
+        guardian_uuid = parse_uuid(guardian_id, "guardian_id")
+        guardian = await guardianService.get_by_id(guardian_uuid)
+        # Si ya tiene algun vinculo verificado, se le agregan solos los hijos que HIS asocia a su DNI.
+        await safe_sync_from_his(guardian)
+        links = await guardianHisChildService.get_all(guardian_uuid, None)
         data = await hisService.followup([link.to_dict() for link in links])
-        return success(200, "Hijos de HIS-MINSA obtenidos correctamente", {"children": data["children"], "controls": data["controls"]})
+
+        # Hijos que HIS asocia al DNI de este padre y que aun no estan vinculados (p. ej. desvinculados a
+        # proposito, o padre aun sin vinculo verificado): se sugieren al admin.
+        linked = {link.document_number for link in links}
+        suggestions = [
+            child.to_dict()
+            for child in (await hisService.children_of(guardian.dni) if guardian and guardian.dni else [])
+            if child.document_number not in linked
+        ]
+        return success(
+            200,
+            "Hijos de HIS-MINSA obtenidos correctamente",
+            {"children": data["children"], "controls": data["controls"], "suggestions": suggestions},
+        )
 
     except InvalidUUIDError as err:
         return error(400, str(err), err)

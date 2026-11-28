@@ -18,7 +18,7 @@ async def update_claim(claim: Claim) -> Claim | None:
                 reviewed_by = $7,
                 reviewed_at = $8
             WHERE id = $9
-            RETURNING id, child_id, requester_user_id, requester_dni, child_dni, child_identifier,
+            RETURNING id, child_id, requester_user_id, requester_dni, child_dni, child_identifier, his_document,
                       health_facility_id, service_id, attention_date, message,
                       status, response, reviewed_by, reviewed_at, created_at, updated_at
             """,

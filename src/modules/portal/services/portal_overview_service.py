@@ -7,6 +7,7 @@ from ...care_package.services.care_packages_service import carePackageService
 from ...care_service.services.care_services_service import careServiceService
 from ...child_control.services.child_controls_service import childControlService
 from ...health_facility.services.health_facilities_service import healthFacilityService
+from ...guardian_his_child.services.guardian_his_child_sync_service import safe_sync_from_his
 from ...guardian_his_child.services.guardian_his_children_service import guardianHisChildService
 from ...his.services.his_service import hisService
 from ..repositories.portal_repositories import portalRepository
@@ -15,6 +16,8 @@ from .portal_access_service import get_guardian
 
 async def overview(user_id: UUID) -> dict:
     guardian = await get_guardian(user_id)
+    # Hijos que HIS haya registrado despues (si ya demostro ser el padre): aparecen solos.
+    await safe_sync_from_his(guardian)
     children = await portalRepository.get_children_of_guardian(guardian.id)
 
     controls = []

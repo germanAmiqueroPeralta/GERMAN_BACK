@@ -1,3 +1,4 @@
+from datetime import date
 from uuid import UUID
 
 from ...care_package.services.care_packages_service import carePackageService
@@ -6,24 +7,32 @@ from ..domain.his_domain import EARLY_TOLERANCE_DAYS, HisAttention, HisChild, Hi
 from ..repositories.his_repositories import hisRepository
 
 
-def map_controls(
-    child: HisChild,
-    attentions: list[HisAttention],
-    rules: list[HisRule],
-    services: dict,
-    packages: dict,
-    condition: str,
-) -> list[dict]:
+def index_rules(rules: list[HisRule]) -> dict[str, list[HisRule]]:
     by_code: dict[str, list[HisRule]] = {}
     for rule in rules:
         by_code.setdefault(rule.his_code.upper(), []).append(rule)
+    return by_code
 
-    assigned: dict[UUID, dict] = {}
+
+def assign_services(
+    birth_date: date,
+    attentions: list[HisAttention],
+    rules_by_code: dict[str, list[HisRule]],
+    services: dict,
+    packages: dict,
+    condition: str,
+) -> dict[UUID, HisAttention]:
+    """Que prestacion del catalogo cumple cada atencion de HIS (la primera que la cumple).
+
+    La usan la ficha del nino (map_controls) y el calculo de cobertura de Estadisticas, para que
+    los dos cuenten exactamente igual.
+    """
+    assigned: dict[UUID, HisAttention] = {}
     for attention in attentions:
-        age = (attention.attention_date - child.birth_date).days
+        age = (attention.attention_date - birth_date).days
         used_packages: set[UUID] = set()
 
-        for rule in by_code.get(attention.code.upper(), []):
+        for rule in rules_by_code.get(attention.code.upper(), []):
             if rule.service_id in assigned:
                 continue
             if rule.dose_id is not None and rule.dose_id != attention.dose_id:
@@ -43,26 +52,41 @@ def map_controls(
                 continue
 
             used_packages.add(package.id)
-            assigned[rule.service_id] = {
-                "id": f"{child.portal_id}-{rule.service_id}",
-                "source": "his",
-                "child_id": child.portal_id,
-                "service_id": str(rule.service_id),
-                "status": "completed",
-                "scheduled_date": None,
-                "completed_date": attention.attention_date.isoformat(),
-                "health_facility_id": None,
-                "facility_name": attention.facility_name,
-                "batch_number": attention.batch,
-                "book_page": attention.page,
-                "book_record": attention.record,
-                "notes": attention.notes(),
-                "registered_by": None,
-                "created_at": None,
-                "updated_at": None,
-            }
+            assigned[rule.service_id] = attention
 
-    return list(assigned.values())
+    return assigned
+
+
+def map_controls(
+    child: HisChild,
+    attentions: list[HisAttention],
+    rules: list[HisRule],
+    services: dict,
+    packages: dict,
+    condition: str,
+) -> list[dict]:
+    assigned = assign_services(child.birth_date, attentions, index_rules(rules), services, packages, condition)
+    return [
+        {
+            "id": f"{child.portal_id}-{service_id}",
+            "source": "his",
+            "child_id": child.portal_id,
+            "service_id": str(service_id),
+            "status": "completed",
+            "scheduled_date": None,
+            "completed_date": attention.attention_date.isoformat(),
+            "health_facility_id": None,
+            "facility_name": attention.facility_name,
+            "batch_number": attention.batch,
+            "book_page": attention.page,
+            "book_record": attention.record,
+            "notes": attention.notes(),
+            "registered_by": None,
+            "created_at": None,
+            "updated_at": None,
+        }
+        for service_id, attention in assigned.items()
+    ]
 
 
 def child_dict(child: HisChild, condition: str, attentions: int, child_name: str | None, relationship: str | None) -> dict:
@@ -73,8 +97,9 @@ def child_dict(child: HisChild, condition: str, attentions: int, child_name: str
         "medical_record_code": None,
         "dni": child.document_number,
         "document_type": child.document_type,
-        "first_names": child_name or f"{child.document_type} {child.document_number}",
-        "last_names": "",
+        # Nombre: el que puso el admin en el vinculo; si no, el de HIS; si HIS no lo tiene, el documento.
+        "first_names": child_name or child.first_names or f"{child.document_type} {child.document_number}",
+        "last_names": "" if child_name or not child.first_names else (child.last_names or ""),
         "birth_date": child.birth_date.isoformat(),
         "gender": child.gender,
         "birth_condition": condition,

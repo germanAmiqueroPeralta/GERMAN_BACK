@@ -15,3 +15,8 @@ uploads
 *.docx
 Dockerfile
 .dockerignore
+
+# Pruebas
+tests
+pytest.ini
+requirements-dev.txt
