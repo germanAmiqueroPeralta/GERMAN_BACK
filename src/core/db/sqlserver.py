@@ -102,14 +102,37 @@ def _fetch(query: str, params: tuple) -> list[dict]:
     return rows
 
 
+# Circuit breaker: si HIS no responde, durante BREAKER_SECONDS se contesta "no disponible" al instante
+# en vez de esperar el login_timeout (5 s) en cada peticion. Pasado ese tiempo se vuelve a intentar.
+BREAKER_SECONDS = 30
+_down_until = 0.0
+
+
+def his_available() -> bool:
+    return time.monotonic() >= _down_until
+
+
+def reset_breaker() -> None:
+    global _down_until
+    _down_until = 0.0
+
+
 async def sqlserver_fetch(query: str, params: tuple = ()) -> list[dict]:
+    global _down_until
     if not READ_ONLY.match(query) or WRITE_WORDS.search(query):
         raise SqlServerReadOnlyError("HIS-MINSA es de solo lectura: solo se permiten consultas SELECT")
 
     if not config.mssql_user:
         raise SqlServerUnavailableError("HIS-MINSA (SQL Server) no esta configurado: faltan MSSQL_USER / MSSQL_PASSWORD en el .env")
 
-    return await asyncio.to_thread(_fetch, query, params)
+    if not his_available():
+        raise SqlServerUnavailableError("No se pudo conectar con HIS-MINSA (SQL Server)")
+
+    try:
+        return await asyncio.to_thread(_fetch, query, params)
+    except SqlServerUnavailableError:
+        _down_until = time.monotonic() + BREAKER_SECONDS
+        raise
 
 
 def placeholders(count: int) -> str:

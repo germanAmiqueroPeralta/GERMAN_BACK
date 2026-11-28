@@ -14,6 +14,7 @@ import asyncio
 from src.core.config.config import config
 from src.core.db import audit_chain
 from src.core.db.connection import close_pool, get_connection
+from src.core.db.leader import run_as_leader
 from src.core.http.exception_handlers import register_exception_handlers
 from src.core.logger.logger import logger
 from src.core.storage.file_storage import secure_existing_files
@@ -28,6 +29,15 @@ from fastapi import FastAPI
 config.ensure_valid()
 
 
+async def background_jobs() -> None:
+    """Tareas de fondo: con varios workers las ejecuta un solo proceso (ver src/core/db/leader.py)."""
+    try:
+        await verify_and_alert()
+    except Exception as err:
+        logger.error(f"No se pudo verificar la cadena de auditoria: {err}")
+    await asyncio.gather(audit_chain.seal_loop(verify_and_alert), coverage_loop())
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     conn = await get_connection()
@@ -36,15 +46,9 @@ async def lifespan(app: FastAPI):
         secure_existing_files()
     except OSError as err:
         logger.error(f"No se pudieron ajustar los permisos de UPLOAD_DIR: {err}")
-    try:
-        await verify_and_alert()
-    except Exception as err:
-        logger.error(f"No se pudo verificar la cadena de auditoria: {err}")
-    sealer = asyncio.create_task(audit_chain.seal_loop(verify_and_alert))
-    coverage = asyncio.create_task(coverage_loop())
+    jobs = asyncio.create_task(run_as_leader(background_jobs))
     yield
-    sealer.cancel()
-    coverage.cancel()
+    jobs.cancel()
     await close_pool()
 
 

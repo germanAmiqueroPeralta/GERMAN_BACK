@@ -4,6 +4,7 @@ from ....core.security.access_error import AccessDeniedError
 from ..domain.role_domain import Role
 from ..repositories.role_repositories import roleRepository
 from .role_access_service import caller_access, ensure_can_grant, ensure_can_manage_role
+from ...permission.services.permission_user_has_service import invalidate_permission_cache
 
 
 async def update(caller_id: UUID, role: Role, current: Role) -> Role | None:
@@ -20,4 +21,6 @@ async def update(caller_id: UUID, role: Role, current: Role) -> Role | None:
         if set(current.permission_ids) - set(role.permission_ids):
             raise AccessDeniedError("No puedes quitarle permisos a tu propio rol")
 
-    return await roleRepository.update(role)
+    result = await roleRepository.update(role)
+    invalidate_permission_cache()
+    return result

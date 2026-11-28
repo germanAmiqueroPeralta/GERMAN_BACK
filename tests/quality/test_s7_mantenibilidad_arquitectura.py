@@ -20,9 +20,8 @@ DATA_ACCESS = ("core.db.connection", "core.db.sqlserver")
 
 # Deuda tecnica conocida: servicios que aun acceden a la BD sin pasar por un repositorio.
 # Al corregirlos, quitarlos de aqui; agregar uno nuevo hace fallar la prueba.
-KNOWN_DEBT = {
-    "his/services/his_territory_service.py",
-}
+# (his_territory_service.py estaba aqui; su SQL se movio a repositories/his_territory_repository.py.)
+KNOWN_DEBT: set[str] = set()
 # Importar solo la CLASE de error de HIS para degradar el servicio (no la conexion) es aceptable.
 ALLOWED_NAMES = {"SqlServerUnavailableError"}
 

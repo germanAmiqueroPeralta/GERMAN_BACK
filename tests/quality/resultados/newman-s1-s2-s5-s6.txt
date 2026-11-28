@@ -4,15 +4,15 @@ SICNA - Escenarios de atributos de calidad
 
 □ 00 Preparacion (datos de referencia)
 └ Login padre
-  POST http://127.0.0.1:8000/api/auth/login [200 OK, 1.65kB, 109ms]
+  POST http://127.0.0.1:8000/api/auth/login [200 OK, 1.65kB, 163ms]
   √  Login padre: 200
 
 └ Portal del padre: sus hijos
-  GET http://127.0.0.1:8000/api/portal [200 OK, 98.76kB, 111ms]
+  GET http://127.0.0.1:8000/api/portal [200 OK, 98.76kB, 590ms]
   √  200
 
 └ Login coordinador
-  POST http://127.0.0.1:8000/api/auth/login [200 OK, 1.75kB, 129ms]
+  POST http://127.0.0.1:8000/api/auth/login [200 OK, 1.75kB, 99ms]
   √  Login coordinador: 200
 
 └ Padron: elegir un nino AJENO al padre
@@ -21,7 +21,7 @@ SICNA - Escenarios de atributos de calidad
   √  Existe un nino que no es hijo del padre
 
 └ Catalogo: paquetes
-  GET http://127.0.0.1:8000/api/care-packages [200 OK, 5.03kB, 11ms]
+  GET http://127.0.0.1:8000/api/care-packages [200 OK, 5.03kB, 8ms]
   √  200
 
 └ Catalogo: elegir una prestacion de 0 dias
@@ -31,108 +31,108 @@ SICNA - Escenarios de atributos de calidad
 
 □ S1 Seguridad - el padre solo accede a sus hijos
 └ Login padre
-  POST http://127.0.0.1:8000/api/auth/login [200 OK, 1.65kB, 103ms]
+  POST http://127.0.0.1:8000/api/auth/login [200 OK, 1.65kB, 105ms]
   √  Login padre: 200
 
 └ Padre -> listado de usuarios
-  GET http://127.0.0.1:8000/api/users [403 Forbidden, 536B, 8ms]
+  GET http://127.0.0.1:8000/api/users [403 Forbidden, 536B, 13ms]
   √  Responde 403
   √  Indica el permiso que falta (user.get)
   √  No devuelve datos
 
 └ Padre -> padron completo de ninos
-  GET http://127.0.0.1:8000/api/children [403 Forbidden, 537B, 12ms]
+  GET http://127.0.0.1:8000/api/children [403 Forbidden, 537B, 14ms]
   √  Responde 403
   √  Indica el permiso que falta (child.get)
   √  No devuelve datos
 
 └ Padre -> ficha de un nino ajeno
-  GET http://127.0.0.1:8000/api/children/f190c5f3-bf3d-498b-9894-07e93935513f [403 Forbidden, 537B, 10ms]
+  GET http://127.0.0.1:8000/api/children/f190c5f3-bf3d-498b-9894-07e93935513f [403 Forbidden, 537B, 11ms]
   √  Responde 403
   √  Indica el permiso que falta (child.get)
   √  No devuelve datos
 
 └ Padre -> auditoria
-  GET http://127.0.0.1:8000/api/audit-logs [403 Forbidden, 541B, 13ms]
+  GET http://127.0.0.1:8000/api/audit-logs [403 Forbidden, 541B, 14ms]
   √  Responde 403
   √  Indica el permiso que falta (audit_log.get)
   √  No devuelve datos
 
 └ Padre -> crear control CRED
-  POST http://127.0.0.1:8000/api/child-controls [403 Forbidden, 546B, 12ms]
+  POST http://127.0.0.1:8000/api/child-controls [403 Forbidden, 546B, 14ms]
   √  Responde 403
   √  Indica el permiso que falta (child_control.post)
   √  No devuelve datos
 
 └ Padre -> reclamo sobre un nino AJENO
-  POST http://127.0.0.1:8000/api/portal/claims [403 Forbidden, 532B, 14ms]
+  POST http://127.0.0.1:8000/api/portal/claims [403 Forbidden, 532B, 17ms]
   √  Responde 403
   √  No revela datos del otro nino
 
 └ Portal: solo aparecen sus propios hijos
-  GET http://127.0.0.1:8000/api/portal [200 OK, 98.76kB, 35ms]
+  GET http://127.0.0.1:8000/api/portal [200 OK, 98.76kB, 17ms]
   √  200
   √  El nino ajeno no aparece
 
 □ S2 Seguridad - el coordinador no administra la plataforma
 └ Login coordinador
-  POST http://127.0.0.1:8000/api/auth/login [200 OK, 1.75kB, 103ms]
+  POST http://127.0.0.1:8000/api/auth/login [200 OK, 1.75kB, 79ms]
   √  Login coordinador: 200
 
 └ Coordinador -> crear usuario
-  POST http://127.0.0.1:8000/api/users [403 Forbidden, 537B, 13ms]
+  POST http://127.0.0.1:8000/api/users [403 Forbidden, 537B, 10ms]
   √  Responde 403
   √  Indica el permiso que falta (user.post)
   √  No devuelve datos
 
 └ Coordinador -> cambiar permisos de su propio rol
-  PUT http://127.0.0.1:8000/api/roles/acf6ff1c-ffaf-42ac-99ca-7f4c74866570 [403 Forbidden, 536B, 21ms]
+  PUT http://127.0.0.1:8000/api/roles/acf6ff1c-ffaf-42ac-99ca-7f4c74866570 [403 Forbidden, 536B, 12ms]
   √  Responde 403
   √  Indica el permiso que falta (role.put)
   √  No devuelve datos
 
 └ Coordinador -> bloquear un dispositivo
-  PUT http://127.0.0.1:8000/api/devices/82ca0d77-9674-4918-b186-b3717c091656 [403 Forbidden, 538B, 13ms]
+  PUT http://127.0.0.1:8000/api/devices/2300f3c3-4178-4ec2-854d-52df75dd373c [403 Forbidden, 538B, 10ms]
   √  Responde 403
   √  Indica el permiso que falta (device.put)
   √  No devuelve datos
 
 └ Coordinador -> eliminar un usuario
-  DELETE http://127.0.0.1:8000/api/users/3adb80c8-6c73-487c-bbf9-d7e9d96afb41 [403 Forbidden, 539B, 13ms]
+  DELETE http://127.0.0.1:8000/api/users/6c8eff08-4e60-4857-b3a0-b95d0613e7cd [403 Forbidden, 539B, 14ms]
   √  Responde 403
   √  Indica el permiso que falta (user.delete)
   √  No devuelve datos
 
 └ Coordinador -> sincronizar territorio HIS
-  POST http://127.0.0.1:8000/api/his/territory/sync [403 Forbidden, 539B, 15ms]
+  POST http://127.0.0.1:8000/api/his/territory/sync [403 Forbidden, 539B, 12ms]
   √  Responde 403
   √  Indica el permiso que falta (region.post)
   √  No devuelve datos
 
 □ S5 Integridad - controles CRED validos y sin duplicados
 └ Login coordinador
-  POST http://127.0.0.1:8000/api/auth/login [200 OK, 1.75kB, 138ms]
+  POST http://127.0.0.1:8000/api/auth/login [200 OK, 1.75kB, 142ms]
   √  Login coordinador: 200
 
 └ Crear nino de prueba (QA)
-  POST http://127.0.0.1:8000/api/children [201 Created, 1.07kB, 9ms]
+  POST http://127.0.0.1:8000/api/children [201 Created, 1.07kB, 15ms]
   √  201
 
 └ Control con fecha ANTERIOR al nacimiento
-  POST http://127.0.0.1:8000/api/child-controls [400 Bad Request, 553B, 9ms]
+  POST http://127.0.0.1:8000/api/child-controls [400 Bad Request, 553B, 7ms]
   √  Rechazado con 400
   √  Explica la regla
 
 └ Control con fecha FUTURA
-  POST http://127.0.0.1:8000/api/child-controls [400 Bad Request, 553B, 12ms]
+  POST http://127.0.0.1:8000/api/child-controls [400 Bad Request, 553B, 13ms]
   √  Rechazado con 400
 
 └ Control 'completed' sin fecha
-  POST http://127.0.0.1:8000/api/child-controls [400 Bad Request, 573B, 8ms]
+  POST http://127.0.0.1:8000/api/child-controls [400 Bad Request, 573B, 6ms]
   √  Rechazado con 400
 
 └ Control valido
-  POST http://127.0.0.1:8000/api/child-controls [201 Created, 996B, 56ms]
+  POST http://127.0.0.1:8000/api/child-controls [201 Created, 996B, 14ms]
   √  Creado con 201
 
 └ El MISMO control otra vez (duplicado)
@@ -140,21 +140,21 @@ SICNA - Escenarios de atributos de calidad
   √  Rechazado con 409
 
 └ Solo quedo 1 control guardado
-  GET http://127.0.0.1:8000/api/child-controls?child_id=627f6e6a-e8a7-4aeb-9ff0-bf47ce9420e4 [200 OK, 1.01kB, 10ms]
+  GET http://127.0.0.1:8000/api/child-controls?child_id=4bab7d5a-e1d9-4aac-aaa8-8ba68af05f36 [200 OK, 1.01kB, 10ms]
   √  200
   √  0 invalidos y 0 duplicados: exactamente 1 control
 
 □ S6 Trazabilidad - todo cambio queda auditado
 └ Login admin
-  POST http://127.0.0.1:8000/api/auth/login [200 OK, 1.64kB, 101ms]
+  POST http://127.0.0.1:8000/api/auth/login [200 OK, 1.64kB, 164ms]
   √  Login admin: 200
 
 └ Modificar el nino de prueba
-  PUT http://127.0.0.1:8000/api/children/627f6e6a-e8a7-4aeb-9ff0-bf47ce9420e4 [200 OK, 1.1kB, 15ms]
+  PUT http://127.0.0.1:8000/api/children/4bab7d5a-e1d9-4aac-aaa8-8ba68af05f36 [200 OK, 1.1kB, 20ms]
   √  200
 
 └ Auditoria del nino: UPDATE con autor y valores
-  GET http://127.0.0.1:8000/api/audit-logs?affected_table=children&record_id=627f6e6a-e8a7-4aeb-9ff0-bf47ce9420e4 [200 OK, 3.17kB, 12ms]
+  GET http://127.0.0.1:8000/api/audit-logs?affected_table=children&record_id=4bab7d5a-e1d9-4aac-aaa8-8ba68af05f36 [200 OK, 3.16kB, 10ms]
   √  200
   √  Hay un registro UPDATE
   √  Autor = administrador
@@ -162,40 +162,40 @@ SICNA - Escenarios de atributos de calidad
   √  Tambien quedo el INSERT (alta)
 
 └ Auditoria del control: INSERT por el coordinador
-  GET http://127.0.0.1:8000/api/audit-logs?affected_table=child_controls&record_id=dca2de36-84e4-4749-be97-3feb90f00106 [200 OK, 1.5kB, 13ms]
+  GET http://127.0.0.1:8000/api/audit-logs?affected_table=child_controls&record_id=be63d5c0-818d-41de-8314-2cc841ff9aaf [200 OK, 1.5kB, 12ms]
   √  200
   √  Hay un registro INSERT
   √  Autor = coordinador
 
 └ Cadena de auditoria integra (HMAC encadenado)
-  GET http://127.0.0.1:8000/api/audit-logs/verify [200 OK, 704B, 207ms]
+  GET http://127.0.0.1:8000/api/audit-logs/verify [200 OK, 704B, 235ms]
   √  200
   √  ok = true (nadie altero la auditoria)
 
 └ Limpieza: borrar control de prueba
-  DELETE http://127.0.0.1:8000/api/child-controls/dca2de36-84e4-4749-be97-3feb90f00106 [200 OK, 515B, 27ms]
+  DELETE http://127.0.0.1:8000/api/child-controls/be63d5c0-818d-41de-8314-2cc841ff9aaf [200 OK, 515B, 48ms]
   √  200
 
 └ Limpieza: desactivar nino de prueba
-  DELETE http://127.0.0.1:8000/api/children/627f6e6a-e8a7-4aeb-9ff0-bf47ce9420e4 [200 OK, 514B, 25ms]
+  DELETE http://127.0.0.1:8000/api/children/4bab7d5a-e1d9-4aac-aaa8-8ba68af05f36 [200 OK, 514B, 13ms]
   √  200
 
-┌─────────────────────────┬───────────────────┬──────────────────┐
-│                         │          executed │           failed │
-├─────────────────────────┼───────────────────┼──────────────────┤
-│              iterations │                 1 │                0 │
-├─────────────────────────┼───────────────────┼──────────────────┤
-│                requests │                35 │                0 │
-├─────────────────────────┼───────────────────┼──────────────────┤
-│            test-scripts │                35 │                0 │
-├─────────────────────────┼───────────────────┼──────────────────┤
-│      prerequest-scripts │                 4 │                0 │
-├─────────────────────────┼───────────────────┼──────────────────┤
-│              assertions │                68 │                0 │
-├─────────────────────────┴───────────────────┴──────────────────┤
-│ total run duration: 4.2s                                       │
-├────────────────────────────────────────────────────────────────┤
-│ total data received: 257.79kB (approx)                         │
-├────────────────────────────────────────────────────────────────┤
-│ average response time: 40ms [min: 8ms, max: 207ms, s.d.: 49ms] │
-└────────────────────────────────────────────────────────────────┘
+┌─────────────────────────┬───────────────────┬───────────────────┐
+│                         │          executed │            failed │
+├─────────────────────────┼───────────────────┼───────────────────┤
+│              iterations │                 1 │                 0 │
+├─────────────────────────┼───────────────────┼───────────────────┤
+│                requests │                35 │                 0 │
+├─────────────────────────┼───────────────────┼───────────────────┤
+│            test-scripts │                35 │                 0 │
+├─────────────────────────┼───────────────────┼───────────────────┤
+│      prerequest-scripts │                 4 │                 0 │
+├─────────────────────────┼───────────────────┼───────────────────┤
+│              assertions │                68 │                 0 │
+├─────────────────────────┴───────────────────┴───────────────────┤
+│ total run duration: 4.7s                                        │
+├─────────────────────────────────────────────────────────────────┤
+│ total data received: 257.79kB (approx)                          │
+├─────────────────────────────────────────────────────────────────┤
+│ average response time: 55ms [min: 6ms, max: 590ms, s.d.: 107ms] │
+└─────────────────────────────────────────────────────────────────┘

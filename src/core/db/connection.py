@@ -13,7 +13,8 @@ logger = logging.getLogger(__name__)
 # asi que se reutilizan desde un pool. Al devolverla, asyncpg deshace cualquier transaccion
 # abierta y resetea las variables de sesion (RESET ALL).
 POOL_MIN_SIZE = 1
-POOL_MAX_SIZE = 20
+# Por proceso: con N workers se abren hasta N x POOL_MAX_SIZE conexiones (sin pasar de max_connections de PostgreSQL).
+POOL_MAX_SIZE = config.db_pool_max_size
 POOL_ACQUIRE_TIMEOUT = 15
 
 AUDIT_KEYS = ("app.user_id", "app.device_id", "app.ip_address", "app.user_agent")
