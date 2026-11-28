@@ -10,7 +10,7 @@ async def get_all_health_facilities(region_id: UUID | None) -> list[HealthFacili
     try:
         rows = await conn.fetch(
             """
-            SELECT id, name, region_id, active, created_at
+            SELECT id, name, region_id, active, created_at, his_id, renipress
             FROM health_facilities
             WHERE active = true
               AND ($1::uuid IS NULL OR region_id = $1)

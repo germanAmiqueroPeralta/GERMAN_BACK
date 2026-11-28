@@ -16,7 +16,8 @@ from ..services.portal_services import portalService
 
 
 class PortalClaimCreateRequest(BaseModel):
-    child_id: UUID
+    # UUID de un nino de SICNA, o "his-<DNI/CNV>" para un nino de HIS-MINSA (el mismo id que da el portal).
+    child_id: str = Field(min_length=1, max_length=60)
     service_id: Optional[UUID] = None
     attention_date: Optional[date] = None
     message: str = Field(min_length=1)
@@ -34,9 +35,17 @@ async def portal_claims_handler(request: Request):
 async def portal_claim_create_handler(request: Request, body: PortalClaimCreateRequest):
     try:
         user_id = UUID(request.state.user["sub"])
+        his_document = body.child_id[4:] if body.child_id.startswith("his-") else None
+        if his_document is not None and not (his_document.isdigit() and len(his_document) == 8):
+            return error(400, "Nino no valido", ValueError(body.child_id))
+        try:
+            child_uuid = None if his_document else UUID(body.child_id)
+        except ValueError:
+            return error(400, "Nino no valido", ValueError(body.child_id))
         claim = Claim(
             id=uuid4(),
-            child_id=body.child_id,
+            child_id=child_uuid,
+            his_document=his_document,
             requester_user_id=user_id,
             requester_dni="",
             child_identifier="",

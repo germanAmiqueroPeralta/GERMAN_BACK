@@ -9,7 +9,7 @@ async def get_region_by_id(region_id: UUID) -> Region | None:
 
     try:
         row = await conn.fetchrow(
-            "SELECT id, name, health_network, active FROM regions WHERE id = $1",
+            "SELECT id, name, health_network, active, his_code FROM regions WHERE id = $1",
             region_id,
         )
 

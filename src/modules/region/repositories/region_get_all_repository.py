@@ -8,7 +8,7 @@ async def get_all_regions() -> list[Region]:
     try:
         rows = await conn.fetch(
             """
-            SELECT id, name, health_network, active
+            SELECT id, name, health_network, active, his_code
             FROM regions
             WHERE active = true
             ORDER BY name

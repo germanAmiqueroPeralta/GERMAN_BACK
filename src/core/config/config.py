@@ -70,6 +70,11 @@ class Config:
     mssql_password: str = _secret("MSSQL_PASSWORD")
     mssql_encryption: str = os.getenv("MSSQL_ENCRYPTION", "require").strip().lower()
 
+    # Cada cuantas horas se recalcula la cobertura CRED de los ninos de HIS (Estadisticas y lista de ninos).
+    his_coverage_hours: int = int(os.getenv("HIS_COVERAGE_HOURS", "24"))
+    # Redes de salud (campo Red de MAESTRO_HIS_ESTABLECIMIENTO) cuyo territorio se sincroniza con HIS.
+    his_networks: list[str] = [n.strip() for n in os.getenv("HIS_NETWORKS", "HUAMANGA").split(",") if n.strip()]
+
     public_registration: bool = os.getenv("PUBLIC_REGISTRATION", "false").lower() == "true"
 
     login_max_attempts: int = int(os.getenv("LOGIN_MAX_ATTEMPTS", "5"))

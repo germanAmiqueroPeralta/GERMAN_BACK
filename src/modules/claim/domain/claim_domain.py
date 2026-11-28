@@ -9,7 +9,8 @@ ClaimStatus = Literal["pending", "in_review", "resolved", "rejected"]
 @dataclass
 class Claim:
     id: UUID
-    child_id: UUID
+    # Nino de SICNA (child_id) o de HIS-MINSA (his_document = su DNI/CNV): uno de los dos.
+    child_id: Optional[UUID]
     requester_user_id: UUID
     requester_dni: str
     child_identifier: str
@@ -24,6 +25,7 @@ class Claim:
     reviewed_at: Optional[datetime] = None
     created_at: Optional[datetime] = None
     updated_at: Optional[datetime] = None
+    his_document: Optional[str] = None
 
     @classmethod
     def from_row(cls, row) -> "Claim":
@@ -44,12 +46,15 @@ class Claim:
             reviewed_at=row["reviewed_at"],
             created_at=row["created_at"],
             updated_at=row["updated_at"],
+            his_document=row["his_document"],
         )
 
     def to_dict(self) -> dict:
         return {
             "id": str(self.id),
-            "child_id": str(self.child_id),
+            # Para un nino de HIS se usa el mismo id que en el portal ("his-<documento>").
+            "child_id": str(self.child_id) if self.child_id else f"his-{self.his_document}",
+            "his_document": self.his_document,
             "requester_user_id": str(self.requester_user_id),
             "requester_dni": self.requester_dni,
             "child_dni": self.child_dni,

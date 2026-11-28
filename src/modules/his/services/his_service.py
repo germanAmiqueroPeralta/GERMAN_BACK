@@ -1,10 +1,14 @@
 from .his_find_child_service import find_child
 from .his_followup_service import followup
+from .his_guardians_service import children_of, confirm_guardian, guardians_of
 
 
 class HisService:
     find_child = staticmethod(find_child)
     followup = staticmethod(followup)
+    guardians_of = staticmethod(guardians_of)
+    children_of = staticmethod(children_of)
+    confirm_guardian = staticmethod(confirm_guardian)
 
 
 hisService = HisService()

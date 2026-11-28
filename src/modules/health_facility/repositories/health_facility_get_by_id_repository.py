@@ -10,7 +10,7 @@ async def get_health_facility_by_id(health_facility_id: UUID) -> HealthFacility 
     try:
         row = await conn.fetchrow(
             """
-            SELECT id, name, region_id, active, created_at
+            SELECT id, name, region_id, active, created_at, his_id, renipress
             FROM health_facilities
             WHERE id = $1
             """,

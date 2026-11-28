@@ -44,6 +44,7 @@ async def update_claim_handler(request: Request, claim_id: str, body: ClaimUpdat
             requester_dni=current.requester_dni,
             child_dni=current.child_dni,
             child_identifier=current.child_identifier,
+            his_document=current.his_document,
             health_facility_id=body.health_facility_id if "health_facility_id" in sent else current.health_facility_id,
             service_id=body.service_id if "service_id" in sent else current.service_id,
             attention_date=body.attention_date if "attention_date" in sent else current.attention_date,

@@ -10,6 +10,7 @@ async def find_his_children(document_numbers: list[str]) -> dict[str, HisChild]:
         f"""
         SELECT p.Id_Paciente, p.Id_Tipo_Documento_Paciente, p.Numero_Documento_Paciente,
                p.Fecha_Nacimiento_Paciente, p.Id_Genero,
+               p.Nombres_Paciente, p.Apellido_Paterno_Paciente, p.Apellido_Materno_Paciente,
                e.Nombre_Establecimiento, e.MicroRed, e.Red
         FROM dbo.MAESTRO_PACIENTE p
         LEFT JOIN dbo.MAESTRO_HIS_ESTABLECIMIENTO e ON e.Id_Establecimiento = p.Id_Establecimiento

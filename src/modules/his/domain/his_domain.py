@@ -46,6 +46,9 @@ class HisChild:
     micro_red: Optional[str] = None
     red: Optional[str] = None
     patient_ids: list[str] = field(default_factory=list)
+    # Nombres del paciente: el HIS real suele traerlos vacios; la BD de prueba los trae.
+    first_names: Optional[str] = None
+    last_names: Optional[str] = None
 
     @property
     def portal_id(self) -> str:
@@ -55,6 +58,10 @@ class HisChild:
     def from_rows(cls, rows: list[dict]) -> "HisChild":
         first = rows[0]
         gender = clean(first["Id_Genero"])
+        named = next((row for row in rows if clean(row.get("Nombres_Paciente"))), first)
+        last_names = " ".join(
+            part for part in (clean(named.get("Apellido_Paterno_Paciente")), clean(named.get("Apellido_Materno_Paciente"))) if part
+        )
         return cls(
             document_number=clean(first["Numero_Documento_Paciente"]),
             document_type=DOCUMENT_TYPES.get(first["Id_Tipo_Documento_Paciente"], "OTRO"),
@@ -64,12 +71,16 @@ class HisChild:
             micro_red=clean(first["MicroRed"]),
             red=clean(first["Red"]),
             patient_ids=[row["Id_Paciente"] for row in rows],
+            first_names=clean(named.get("Nombres_Paciente")),
+            last_names=last_names or None,
         )
 
     def to_dict(self) -> dict:
         return {
             "document_number": self.document_number,
             "document_type": self.document_type,
+            "first_names": self.first_names,
+            "last_names": self.last_names,
             "birth_date": self.birth_date.isoformat() if self.birth_date else None,
             "gender": self.gender,
             "facility_name": self.facility_name,
@@ -175,3 +186,95 @@ def birth_condition(attentions: list[HisAttention]) -> str:
     if low:
         return "low_weight"
     return "none"
+
+
+# Parentesco tal como lo guarda PACIENTE_APODERADO -> opcion del programa (RELATIONSHIPS del front).
+RELATIONSHIP_LABELS = {
+    "MADRE": "Madre",
+    "PADRE": "Padre",
+    "ABUELA": "Abuelo(a)",
+    "ABUELO": "Abuelo(a)",
+    "TIA": "Tío(a)",
+    "TIO": "Tío(a)",
+    "HERMANA": "Hermano(a)",
+    "HERMANO": "Hermano(a)",
+}
+
+
+def relationship_label(his_relationship: Optional[str]) -> str:
+    return RELATIONSHIP_LABELS.get((his_relationship or "").strip().upper(), "Apoderado")
+
+
+@dataclass
+class HisGuardian:
+    """Madre, padre o apoderado de un nino segun HIS (tablas MAESTRO_APODERADO / PACIENTE_APODERADO)."""
+
+    document_number: str
+    full_name: str
+    his_relationship: str
+    phone: Optional[str] = None
+    responsible: bool = False
+
+    @property
+    def relationship(self) -> str:
+        return relationship_label(self.his_relationship)
+
+    @classmethod
+    def from_row(cls, row: dict) -> "HisGuardian":
+        names = (clean(row.get("Nombres")), clean(row.get("Apellido_Paterno")), clean(row.get("Apellido_Materno")))
+        return cls(
+            document_number=clean(row["Numero_Documento"]) or "",
+            full_name=" ".join(part for part in names if part),
+            his_relationship=clean(row.get("Parentesco")) or "",
+            phone=clean(row.get("Telefono")),
+            responsible=bool(row.get("Es_Responsable")),
+        )
+
+    def to_dict(self) -> dict:
+        return {
+            "document_number": self.document_number,
+            "full_name": self.full_name,
+            "relationship": self.relationship,
+            "his_relationship": self.his_relationship,
+            "phone": self.phone,
+            "responsible": self.responsible,
+        }
+
+
+@dataclass
+class HisChildOfGuardian:
+    """Un hijo que HIS asocia al DNI de un adulto (para sugerir el vinculo)."""
+
+    document_number: str
+    document_type: str
+    birth_date: date
+    his_relationship: str
+    first_names: Optional[str] = None
+    last_names: Optional[str] = None
+
+    @property
+    def relationship(self) -> str:
+        return relationship_label(self.his_relationship)
+
+    @classmethod
+    def from_row(cls, row: dict) -> "HisChildOfGuardian":
+        last = " ".join(p for p in (clean(row.get("Apellido_Paterno_Paciente")), clean(row.get("Apellido_Materno_Paciente"))) if p)
+        return cls(
+            document_number=clean(row["Numero_Documento_Paciente"]) or "",
+            document_type=DOCUMENT_TYPES.get(row["Id_Tipo_Documento_Paciente"], "OTRO"),
+            birth_date=as_date(row["Fecha_Nacimiento_Paciente"]),
+            his_relationship=clean(row.get("Parentesco")) or "",
+            first_names=clean(row.get("Nombres_Paciente")),
+            last_names=last or None,
+        )
+
+    def to_dict(self) -> dict:
+        return {
+            "document_number": self.document_number,
+            "document_type": self.document_type,
+            "birth_date": self.birth_date.isoformat() if self.birth_date else None,
+            "first_names": self.first_names,
+            "last_names": self.last_names,
+            "relationship": self.relationship,
+            "his_relationship": self.his_relationship,
+        }
