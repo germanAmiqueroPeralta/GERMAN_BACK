@@ -14,12 +14,17 @@
  * Ejecutar (con el backend corriendo):
  *   k6 run tests/quality/k6/carga-2000-usuarios.js
  *   k6 run -e BASE_URL=http://127.0.0.1:8000 -e MAX_VUS=500 tests/quality/k6/carga-2000-usuarios.js
+ *   k6 run -e BASE_URLS=http://127.0.0.1:8000,http://127.0.0.1:8001 tests/quality/k6/carga-2000-usuarios.js  (varias instancias)
  */
 import http from "k6/http";
 import { check, group, sleep } from "k6";
 import { Rate } from "k6/metrics";
 
-const BASE = (__ENV.BASE_URL || "http://127.0.0.1:8000") + "/api";
+// Una o varias instancias del backend (separadas por coma): cada VU usa siempre la misma,
+// como haria un balanceador de carga con afinidad.
+const BASES = (__ENV.BASE_URLS || __ENV.BASE_URL || "http://127.0.0.1:8000").split(",").map((u) => u.trim() + "/api");
+const BASE = BASES[0];
+const baseOfVu = () => BASES[__VU % BASES.length];
 const MAX_VUS = Number(__ENV.MAX_VUS || 2000);
 const RESULTS_DIR = __ENV.RESULTS_DIR || "tests/quality/resultados";
 
@@ -96,7 +101,7 @@ export function setup() {
 }
 
 function get(path, token, rol, name) {
-  const res = http.get(`${BASE}${path}`, {
+  const res = http.get(`${__VU ? baseOfVu() : BASE}${path}`, {
     headers: { Cookie: `access_token=${token}` },
     jar: new http.CookieJar(), // cada peticion lleva solo la sesion indicada, sin mezclar roles
     tags: { rol, name },
@@ -144,7 +149,7 @@ export function handleSummary(summary) {
   const ms = (v) => (v === undefined ? "-" : `${Math.round(v)} ms`);
   const lines = [
     "SICNA - Prueba de carga (k6)",
-    `Usuarios virtuales maximos: ${MAX_VUS}`,
+    `Usuarios virtuales maximos: ${MAX_VUS} · instancias del backend: ${BASES.length}`,
     `Peticiones totales: ${m.http_reqs.values.count} (${m.http_reqs.values.rate.toFixed(1)} req/s)`,
     `Errores HTTP: ${(m.http_req_failed.values.rate * 100).toFixed(2)} %`,
     `Tiempo de respuesta: promedio ${ms(m.http_req_duration.values.avg)}, mediana ${ms(m.http_req_duration.values.med)}, ` +

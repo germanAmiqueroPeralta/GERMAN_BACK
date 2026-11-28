@@ -27,5 +27,8 @@ USER app
 EXPOSE 8000
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
   CMD ["python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api', timeout=4)"]
+# Procesos de uvicorn (uvicorn lee WEB_CONCURRENCY). Las tareas de fondo corren en uno solo (leader.py).
+# Cada proceso abre hasta DB_POOL_MAX_SIZE conexiones: WEB_CONCURRENCY x DB_POOL_MAX_SIZE < max_connections.
+ENV WEB_CONCURRENCY=4 DB_POOL_MAX_SIZE=15
 # --no-proxy-headers: la IP real la resuelve la app con TRUSTED_PROXIES (client_ip.py).
 CMD ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8000", "--no-server-header", "--no-proxy-headers"]

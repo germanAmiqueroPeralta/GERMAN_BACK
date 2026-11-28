@@ -1,3 +1,4 @@
+import time
 from uuid import UUID
 
 from ....core.db.sqlserver import SqlServerUnavailableError
@@ -13,11 +14,28 @@ from ...his.services.his_service import hisService
 from ..repositories.portal_repositories import portalRepository
 from .portal_access_service import get_guardian
 
+# Buscar en HIS hijos nuevos del padre cuesta una consulta a SQL Server: se hace como maximo una vez
+# cada SYNC_EVERY_SECONDS por padre (al registrarse o vincular un hijo se sigue sincronizando al instante).
+SYNC_EVERY_SECONDS = 10 * 60
+MAX_TRACKED_GUARDIANS = 10000
+_last_sync: dict[UUID, float] = {}
+
+
+async def sync_from_his_if_due(guardian) -> None:
+    now = time.monotonic()
+    last = _last_sync.get(guardian.id)
+    if last is not None and now - last < SYNC_EVERY_SECONDS:
+        return
+    if len(_last_sync) >= MAX_TRACKED_GUARDIANS:
+        _last_sync.clear()
+    _last_sync[guardian.id] = now
+    await safe_sync_from_his(guardian)
+
 
 async def overview(user_id: UUID) -> dict:
     guardian = await get_guardian(user_id)
     # Hijos que HIS haya registrado despues (si ya demostro ser el padre): aparecen solos.
-    await safe_sync_from_his(guardian)
+    await sync_from_his_if_due(guardian)
     children = await portalRepository.get_children_of_guardian(guardian.id)
 
     controls = []

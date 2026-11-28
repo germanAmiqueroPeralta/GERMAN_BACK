@@ -39,6 +39,8 @@ class Config:
     dbuser: str = os.getenv("DB_USER", "postgres")
     dbpassword: str = _secret("DB_PASSWORD")
     db_sslmode: str = os.getenv("DB_SSLMODE", "prefer").strip().lower()
+    # Conexiones maximas del pool por proceso (worker) de uvicorn.
+    db_pool_max_size: int = int(os.getenv("DB_POOL_MAX_SIZE", "15"))
 
     jwt_secret: str = _secret("JWT_SECRET")
     jwt_algorithm: str = os.getenv("JWT_ALGORITHM", "HS256")

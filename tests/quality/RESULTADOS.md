@@ -1,8 +1,8 @@
 # Resultados de las pruebas de escenarios de calidad
 
 **Fecha:** 28/11/2026 · **Entorno:** laptop Intel Core Ultra 5 225U (14 hilos), 23 GB RAM, Windows 11.
-Backend FastAPI con **un solo proceso** de uvicorn (igual que el `Dockerfile`), PostgreSQL 18 y SQL Server
-(BDHIS_PRUEBA) en la misma máquina. k6 también corre en la misma máquina, así que compite por la CPU.
+Backend FastAPI (uvicorn), PostgreSQL 18 y SQL Server (BDHIS_PRUEBA) en la misma máquina.
+k6 también corre ahí, así que compite por la CPU. Se midió **antes** y **después** de las mejoras de la sección siguiente.
 
 ## Resumen
 
@@ -10,13 +10,30 @@ Backend FastAPI con **un solo proceso** de uvicorn (igual que el `Dockerfile`), 
 |---|---|---|---|
 | S1 · El padre solo accede a sus hijos | Seguridad | Postman/Newman | ✅ Cumple (100 % de intentos rechazados) |
 | S2 · El coordinador no administra la plataforma | Seguridad | Postman/Newman | ✅ Cumple (100 % rechazados con el permiso indicado) |
-| S3 · Hasta 2 000 usuarios concurrentes | Rendimiento y escalabilidad | k6 | ❌ No cumple: el objetivo se alcanza solo hasta ~100 usuarios |
-| S4 · HIS-MINSA no responde | Disponibilidad | Postman/Newman | ✅ Cumple (HIS responde 503 en ~5 s; el resto sigue funcionando) |
+| S3 · Hasta 2 000 usuarios concurrentes | Rendimiento y escalabilidad | k6 | ⚠️ Parcial: tras las mejoras cumple hasta **1 000** usuarios (antes, 100). 2 000 no se pudo validar en Windows |
+| S4 · HIS-MINSA no responde | Disponibilidad | Postman/Newman | ✅ Cumple (tras las mejoras: 503 al instante, portal en ~15 ms) |
 | S5 · Controles CRED válidos y sin duplicados | Integridad | Postman/Newman | ✅ Cumple (0 inválidos, 0 duplicados) |
 | S6 · Todo cambio queda auditado | Trazabilidad | Postman/Newman | ✅ Cumple (autor, acción y valores; cadena íntegra) |
-| S7 · Capas sin dependencias de framework ni BD | Mantenibilidad | pytest (CI) | ✅ Cumple (303 comprobaciones), con 1 deuda técnica registrada |
+| S7 · Capas sin dependencias de framework ni BD | Mantenibilidad | pytest (CI) | ✅ Cumple, sin deuda técnica (se corrigió `his_territory_service.py`) |
 
-Newman: **84 comprobaciones, 0 fallidas** (68 en S1/S2/S5/S6 y 16 en S4).
+Newman: **84 comprobaciones, 0 fallidas** (68 en S1/S2/S5/S6 y 16 en S4), antes y después de las mejoras.
+
+## Mejoras implementadas tras la primera medición
+
+| # | Mejora | Dónde | Efecto medido |
+|---|---|---|---|
+| 1 | Caché de permisos por usuario (30 s), que se vacía al cambiar roles, permisos o usuarios | `permission_user_has_service.py` | Una consulta de 4 JOIN menos por petición |
+| 2 | Varios procesos: `WEB_CONCURRENCY=4` en el `Dockerfile`; pool de PostgreSQL configurable (`DB_POOL_MAX_SIZE=15` por proceso). Las tareas de fondo corren en **un solo** proceso gracias a un *advisory lock* de PostgreSQL | `Dockerfile`, `config.py`, `connection.py`, `core/db/leader.py`, `main.py` | Throughput de ~200 a ~630 req/s |
+| 3 | *Circuit breaker* de HIS: tras un fallo de conexión, durante 30 s responde "no disponible" al instante | `core/db/sqlserver.py` | Consulta a HIS caído: de 5 s a 12 ms |
+| 4 | El portal busca hijos nuevos en HIS como máximo cada 10 min por padre, en vez de en cada carga | `portal_overview_service.py` | Una consulta menos a SQL Server por cada `/portal` |
+| 5 | El SQL de la sincronización de territorio pasó a un repositorio | `his_territory_repository.py` | Sin deuda técnica en la prueba de arquitectura. Verificado: sincronización real con 117 establecimientos y 0 cambios |
+
+Las cubren 11 pruebas unitarias nuevas (`tests/unit/test_mejoras_rendimiento.py`); el total de pytest pasó de 411 a 422.
+
+> **Advertencia:** con varios procesos, el límite de intentos de login y el *throttle* se cuentan por proceso.
+> Con 4 procesos, el límite efectivo por IP es hasta 4 veces mayor. Para varios servidores conviene llevarlos a Redis.
+> Un cambio en los permisos de un rol tarda hasta 30 s en llegar a los demás procesos. Bloquear o desactivar un usuario
+> sigue siendo inmediato, porque revoca sus sesiones.
 
 ---
 
@@ -43,61 +60,70 @@ Newman: **84 comprobaciones, 0 fallidas** (68 en S1/S2/S5/S6 y 16 en S4).
 ## S3 · Rendimiento y escalabilidad: carga progresiva hasta 2 000 usuarios
 
 70 % de los usuarios virtuales actúan como coordinador (padrón, catálogo, estadísticas CRED, controles de un niño)
-y 30 % como padre (portal familiar y reclamos), con 1 a 3 s de pausa entre acciones.
-**Objetivo:** p95 < 2 s y errores < 1 %.
+y 30 % como padre (portal familiar y reclamos), con 1 a 3 s de pausa entre acciones. La carga sube por escalones
+y se mantiene en cada uno. **Objetivo:** p95 < 2 s y errores < 1 %.
 
-| Usuarios concurrentes | Peticiones | req/s | Mediana | p95 | p99 | Errores | Cumple |
-|---:|---:|---:|---:|---:|---:|---:|:---:|
-| 100 | 2 285 | 76 | 285 ms | 785 ms | 1 152 ms | 0,0 % | ✅ |
-| 250 | 2 211 | 74 | 1 903 ms | 6 854 ms | 10 634 ms | 0,0 % | ❌ |
-| 500 | 10 707 | 178 | 1 250 ms | 6 216 ms | 14 562 ms | 0,1 % | ❌ |
-| 1 000 | 12 172 | 203 | 3 020 ms | 11 157 ms | 16 530 ms | 0,0 % | ❌ |
-| 1 500 | 10 418 | 174 | 6 011 ms | 20 080 ms | 30 296 ms | 3,1 % | ❌ |
-| 2 000 | 21 284 | 177 | 8 540 ms | 26 082 ms | 38 837 ms | 10,3 % | ❌ |
+### Antes y después de las mejoras (p95 · errores)
 
-Total: 88 544 peticiones en 9,7 min · 3,79 % de errores · p95 global 19,5 s.
-El desglose por endpoint está en [`resultados/k6-por-escalon.md`](resultados/k6-por-escalon.md).
+| Usuarios concurrentes | Antes: 1 proceso | Después: 4 workers | Después: 4 instancias |
+|---:|---:|---:|---:|
+| 100 | ✅ 785 ms · 0 % | ✅ 21 ms · 0 % | ✅ 64 ms · 0 % |
+| 250 | ❌ 6 854 ms · 0 % | ✅ 25 ms · 0 % | ✅ 559 ms · 0 % |
+| 500 | ❌ 6 216 ms · 0,1 % | ✅ 70 ms · 0 % | ✅ 1 990 ms · 0 % |
+| 1 000 | ❌ 11 157 ms · 0 % | ✅ **1 793 ms · 0 %** | ❌ 7 112 ms · 0 % |
+| 1 500 | ❌ 20 080 ms · 3,1 % | ❌ 4 504 ms · 0 % | ❌ 15 008 ms · 0,4 % |
+| 2 000 | ❌ 26 082 ms · 10,3 % | ⚠️ no válido (ver abajo) | ❌ 18 961 ms · 2,8 % |
+| **Throughput máximo** | ~200 req/s | **~630 req/s** | ~305 req/s |
+
+- **Antes:** un solo proceso de uvicorn, como estaba el `Dockerfile`.
+- **4 workers:** `uvicorn --workers 4`, como queda ahora el `Dockerfile`.
+- **4 instancias:** 4 servidores de un proceso; k6 reparte a los usuarios entre ellos como un balanceador.
+  Demuestra el escalado horizontal: las sesiones están en PostgreSQL y sirven en cualquier instancia, y el
+  *advisory lock* deja las tareas de fondo en una sola.
+
+Detalle por escalón y por endpoint: `resultados/antes-1-proceso/`, `resultados/despues-4-workers/` y `resultados/despues-4-instancias/`.
 
 **Análisis**
 
-- **Techo de throughput: ~175–200 req/s.** Desde 500 usuarios el número de peticiones por segundo deja de crecer;
-  los usuarios extra solo hacen cola y el tiempo de respuesta sube.
-- **Los errores aparecen desde ~1 500 usuarios:** 3 343 respuestas 500 *"Error al validar la sesión"* y 9 timeouts de 60 s.
-  Cada petición valida la sesión y los permisos en PostgreSQL. El pool tiene como máximo **20 conexiones**
-  y espera 15 s para obtener una (`POOL_MAX_SIZE` y `POOL_ACQUIRE_TIMEOUT` en `src/core/db/connection.py`).
-  Al agotarse, la petición falla.
-- **`GET /portal` es el endpoint más pesado:** 1,25 s de p95 ya con 100 usuarios, y 45 s con 2 000.
-  Devuelve unos 98 KB por llamada: hijos, controles, todo el catálogo y los establecimientos.
+- **Las mejoras multiplicaron por 10 la carga que el sistema soporta dentro del objetivo:** de 100 a 1 000
+  usuarios concurrentes, con 0 % de errores hasta 1 500.
+- **Antes**, el cuello de botella era un solo proceso de Python (~200 req/s). Desde ~1 500 usuarios se agotaban las
+  20 conexiones del pool y las peticiones fallaban con *"Error al validar la sesión"* (3 343 respuestas 500).
+- **2 000 usuarios con 4 workers no se pudo medir en Windows.** Con varios workers, uvicorn usa `select()` en Windows,
+  que admite unas 512 conexiones por proceso. Al superarlo, los procesos se caen
+  (`ValueError: too many file descriptors in select()`; ver `resultados/despues-4-workers/error-select.txt`).
+  En Linux, que es el destino del `Dockerfile`, uvicorn usa `epoll` y no tiene ese límite.
+  **Falta repetir la prueba en Linux/Docker para confirmar los 2 000 usuarios.**
+- **Las 4 instancias rinden menos que los 4 workers en la misma máquina.** Cada instancia usa el *event loop*
+  Proactor de Windows, más lento que el de los workers, y k6 compite por la misma CPU. Aun así, a 2 000 usuarios
+  los errores bajan de 10,3 % a 2,8 %.
+- **`GET /portal` sigue siendo el endpoint más pesado:** devuelve unos 98 KB por llamada, con todo el catálogo.
 - **Las estadísticas CRED (`/his/stats`) se comportan como el resto** aunque abarcan toda la población de HIS:
   leen la tabla precalculada `his_coverage_children` (caché persistente) y no consultan SQL Server.
-- **Sin paginación:** `GET /children` y `GET /child-controls` (sin filtro) devuelven todos los registros.
-  Sin filtro, `/child-controls` pesa 490 KB.
 
-**Mejoras recomendadas** (en orden de impacto):
+**Pendiente** (cambia el contrato entre front y back, o requiere otro entorno):
 
-1. Ejecutar varios procesos: `uvicorn --workers N` o `gunicorn -k uvicorn.workers.UvicornWorker`, y escalar
-   horizontalmente detrás de un balanceador. Para eso, el rate limit en memoria tendría que pasar a Redis.
-2. Cachear en memoria, con un TTL corto, la validación de sesión y los permisos por usuario. Hoy son 2 consultas por petición.
-3. Ajustar el tamaño del pool de PostgreSQL al número de procesos, sin pasar de `max_connections`.
-4. Dividir `GET /portal` y cachear el catálogo (paquetes, prestaciones, establecimientos), que casi no cambia.
-5. Paginar `GET /children` y `GET /child-controls`.
+1. Separar el catálogo (paquetes, prestaciones, establecimientos) de `GET /portal` y cachearlo.
+2. Paginar `GET /children` y `GET /child-controls`. Sin filtro, `/child-controls` pesa 490 KB.
+3. Repetir la prueba en Linux/Docker, con k6 en otra máquina.
 
 ## S4 · Disponibilidad: HIS-MINSA no responde
 
 Se levantó un segundo backend con `MSSQL_HOST=10.255.255.1`, una IP sin servidor.
 
-| Comprobación | Resultado |
-|---|---|
-| Consulta directa a HIS (`/his/children/{dni}`) | 503 *"No se pudo conectar con HIS-MINSA"* en ~5 s (`login_timeout=5`) ✅ |
-| Resumen CRED (`/his/summary`) | 200 con aviso `his_error` y la cobertura precalculada en ~5 s ✅ |
-| Estadísticas CRED (`/his/stats`) | 200 en 26 ms, porque salen de PostgreSQL ✅ |
-| Padrón SICNA (`/children`) y catálogo | 200 en 13 ms ✅ |
-| Portal del padre | 200 en 5 s ✅, pero ver la observación |
-| Medida (≤ 6 s y el resto operativo) | Cumple |
+| Comprobación | Antes | Después de las mejoras |
+|---|---|---|
+| Primera consulta, que descubre que HIS no responde | 5 s | 5 s (`login_timeout=5`) |
+| Consulta directa a HIS (`/his/children/{dni}`) | 503 en ~5 s | 503 en **12 ms** (*circuit breaker*) |
+| Resumen CRED (`/his/summary`) | 200 + aviso `his_error` en ~5 s | 200 + aviso en **13 ms** |
+| Portal del padre (cargas siguientes) | 200 en 5 s, cada vez | 200 en **~15 ms** |
+| Estadísticas CRED (`/his/stats`) | 200 en 26 ms (salen de PostgreSQL) | igual |
+| Padrón SICNA (`/children`) y catálogo | 200 en 13 ms | igual |
+| Medida (≤ 6 s y el resto operativo) | Cumple | Cumple |
 
-**Observación:** el portal del padre de prueba tardó 5 s aunque sus 3 hijos están registrados en SICNA y no en HIS.
-El portal espera el tiempo límite de HIS en cada carga. Conviene no consultar HIS cuando el padre no tiene
-hijos vinculados de HIS, o recordar unos segundos que HIS está caído (patrón *circuit breaker*).
+Antes, el portal esperaba el tiempo límite de HIS en **cada** carga, aunque el padre no tuviera hijos de HIS,
+porque buscaba hijos nuevos en SQL Server cada vez. Ahora lo hace como máximo cada 10 minutos por padre, y el
+*circuit breaker* evita esperar de nuevo mientras HIS siga caído.
 
 ## S5 · Integridad: controles CRED válidos y sin duplicados
 
@@ -127,8 +153,8 @@ Al final, la prueba borra el control y desactiva el niño de prueba.
 
 - `domain/`: 0 imports de FastAPI, Pydantic, asyncpg, pymssql, repositorios o handlers ✅
 - `services/`: 0 imports de framework o drivers y 0 de handlers ✅
-- `services/` solo accede a datos por repositorios ✅. Excepción registrada como deuda técnica:
-  `his/services/his_territory_service.py` usa `get_connection` y `sqlserver_fetch` directamente.
+- `services/` solo accede a datos por repositorios ✅. La única excepción que había,
+  `his/services/his_territory_service.py`, se corrigió: su SQL está ahora en `repositories/his_territory_repository.py`.
 
 Corre en GitHub Actions con el resto de pytest, así que una nueva violación hace fallar el CI.
 
@@ -136,8 +162,8 @@ Corre en GitHub Actions con el resto de pytest, así que una nueva violación ha
 
 | Archivo | Contenido |
 |---|---|
-| `resultados/k6-resumen.txt` / `.json` | Resumen y métricas completas de k6 |
-| `resultados/k6-por-escalon.md` | Tabla por escalón y por endpoint |
-| `resultados/k6-salida.txt` | Salida de consola de k6 |
-| `resultados/newman-s1-s2-s5-s6.txt` | Salida de Newman (seguridad, integridad, trazabilidad) |
-| `resultados/newman-s4-his-caido.txt` | Salida de Newman (disponibilidad) |
+| `resultados/antes-1-proceso/` | k6 antes de las mejoras: resumen, tabla por escalón y salida |
+| `resultados/despues-4-workers/` | k6 con 4 workers, incluido el error de `select()` de Windows |
+| `resultados/despues-4-instancias/` | k6 con 4 instancias y reparto de carga |
+| `resultados/newman-s1-s2-s5-s6.txt` | Newman después de las mejoras, con 4 workers (seguridad, integridad, trazabilidad) |
+| `resultados/newman-s4-his-caido.txt` | Newman después de las mejoras (disponibilidad) |

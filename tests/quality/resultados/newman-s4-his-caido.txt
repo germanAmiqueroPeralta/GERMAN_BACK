@@ -4,34 +4,34 @@ SICNA - Escenarios de atributos de calidad
 
 □ S4 Disponibilidad - HIS-MINSA no responde
 └ Login padre
-  POST http://127.0.0.1:8011/api/auth/login [200 OK, 1.65kB, 148ms]
+  POST http://127.0.0.1:8011/api/auth/login [200 OK, 1.65kB, 141ms]
   √  Login padre: 200
 
 └ Portal del padre con HIS caido
-  GET http://127.0.0.1:8011/api/portal [200 OK, 98.76kB, 5s]
+  GET http://127.0.0.1:8011/api/portal [200 OK, 98.76kB, 5.1s]
   √  El portal sigue respondiendo (200)
   √  Muestra igual los hijos registrados en SICNA
   √  Responde en <= 6 s
 
 └ Login coordinador
-  POST http://127.0.0.1:8011/api/auth/login [200 OK, 1.75kB, 132ms]
+  POST http://127.0.0.1:8011/api/auth/login [200 OK, 1.75kB, 120ms]
   √  Login coordinador: 200
 
 └ Consulta a HIS con HIS caido
-  GET http://127.0.0.1:8011/api/his/children/00000000 [503 Service Unavailable, 547B, 5s]
+  GET http://127.0.0.1:8011/api/his/children/00000000 [503 Service Unavailable, 547B, 12ms]
   √  Responde 503 (servicio no disponible)
   √  Mensaje claro
   √  Responde en <= 6 s (no se queda colgado)
 
 └ Resumen CRED con HIS caido (degradacion controlada)
-  GET http://127.0.0.1:8011/api/his/summary [200 OK, 1.2kB, 5s]
+  GET http://127.0.0.1:8011/api/his/summary [200 OK, 1.2kB, 13ms]
   √  Sigue respondiendo (200)
   √  Avisa que HIS no esta disponible
   √  Muestra igual la cobertura precalculada
   √  Responde en <= 6 s
 
 └ El padron de SICNA sigue funcionando
-  GET http://127.0.0.1:8011/api/children [200 OK, 14.52kB, 13ms]
+  GET http://127.0.0.1:8011/api/children [200 OK, 14.52kB, 9ms]
   √  200
   √  Rapido (< 1 s)
 
@@ -40,25 +40,25 @@ SICNA - Escenarios de atributos de calidad
   √  200
 
 └ Estadisticas CRED (precalculadas) siguen disponibles
-  GET http://127.0.0.1:8011/api/his/stats [200 OK, 4.99kB, 26ms]
+  GET http://127.0.0.1:8011/api/his/stats [200 OK, 4.99kB, 23ms]
   √  200: se leen de la tabla de cobertura en PostgreSQL, no de HIS
 
-┌─────────────────────────┬───────────────────┬──────────────────┐
-│                         │          executed │           failed │
-├─────────────────────────┼───────────────────┼──────────────────┤
-│              iterations │                 1 │                0 │
-├─────────────────────────┼───────────────────┼──────────────────┤
-│                requests │                 8 │                0 │
-├─────────────────────────┼───────────────────┼──────────────────┤
-│            test-scripts │                 8 │                0 │
-├─────────────────────────┼───────────────────┼──────────────────┤
-│      prerequest-scripts │                 0 │                0 │
-├─────────────────────────┼───────────────────┼──────────────────┤
-│              assertions │                16 │                0 │
-├─────────────────────────┴───────────────────┴──────────────────┤
-│ total run duration: 16.1s                                      │
-├────────────────────────────────────────────────────────────────┤
-│ total data received: 150.35kB (approx)                         │
-├────────────────────────────────────────────────────────────────┤
-│ average response time: 1930ms [min: 13ms, max: 5s, s.d.: 2.4s] │
-└────────────────────────────────────────────────────────────────┘
+┌─────────────────────────┬────────────────────┬───────────────────┐
+│                         │           executed │            failed │
+├─────────────────────────┼────────────────────┼───────────────────┤
+│              iterations │                  1 │                 0 │
+├─────────────────────────┼────────────────────┼───────────────────┤
+│                requests │                  8 │                 0 │
+├─────────────────────────┼────────────────────┼───────────────────┤
+│            test-scripts │                  8 │                 0 │
+├─────────────────────────┼────────────────────┼───────────────────┤
+│      prerequest-scripts │                  0 │                 0 │
+├─────────────────────────┼────────────────────┼───────────────────┤
+│              assertions │                 16 │                 0 │
+├─────────────────────────┴────────────────────┴───────────────────┤
+│ total run duration: 6s                                           │
+├──────────────────────────────────────────────────────────────────┤
+│ total data received: 150.35kB (approx)                           │
+├──────────────────────────────────────────────────────────────────┤
+│ average response time: 679ms [min: 9ms, max: 5.1s, s.d.: 1672ms] │
+└──────────────────────────────────────────────────────────────────┘

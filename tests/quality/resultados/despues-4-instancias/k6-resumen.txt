@@ -1,0 +1,20 @@
+SICNA - Prueba de carga (k6)
+Usuarios virtuales maximos: 2000 · instancias del backend: 4
+Peticiones totales: 143973 (250.0 req/s)
+Errores HTTP: 0.91 %
+Tiempo de respuesta: promedio 3281 ms, mediana 1224 ms, p95 13759 ms, p99 24607 ms, max 60006 ms
+
+Umbrales:
+  FALLA http_req_duration{rol:padre} p(95)<2000
+  FALLA http_req_duration p(95)<2000
+  OK    http_req_failed rate<0.01
+  FALLA http_req_duration{name:GET /care-packages} p(95)<2000
+  FALLA http_req_duration{name:GET /children} p(95)<2000
+  FALLA http_req_duration{name:GET /portal/claims} p(95)<2000
+  OK    errores_funcionales rate<0.01
+  FALLA http_req_duration{name:GET /health-facilities} p(95)<2000
+  FALLA http_req_duration{name:GET /care-services} p(95)<2000
+  FALLA http_req_duration{name:GET /child-controls?child_id} p(95)<2000
+  FALLA http_req_duration{rol:coordinador} p(95)<2000
+  FALLA http_req_duration{name:GET /his/stats} p(95)<2000
+  FALLA http_req_duration{name:GET /portal} p(95)<2000

@@ -8,6 +8,7 @@ from ...session.repositories.session_repositories import sessionRepository
 from ..repositories.user_repositories import userRepository
 from .user_access_service import ensure_can_manage
 from .user_validate_role_service import validate_role_and_regions
+from ...permission.services.permission_user_has_service import invalidate_permission_cache
 
 
 async def update(caller_id: UUID, user: User, current: User) -> User | None:
@@ -41,4 +42,5 @@ async def update(caller_id: UUID, user: User, current: User) -> User | None:
         elif (user.blocked and not current.blocked) or (current.active and not user.active):
             await sessionRepository.revoke_all_of_user(current.id, "user_blocked" if user.blocked else "user_deactivated")
 
+    invalidate_permission_cache()
     return updated
