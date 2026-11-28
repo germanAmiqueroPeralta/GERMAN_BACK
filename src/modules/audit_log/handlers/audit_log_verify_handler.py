@@ -1,13 +1,13 @@
 from ....core.db import audit_chain
 from ....core.http.error import error
 from ....core.http.succes import success
-from ...security_alert.repositories.security_alert_repositories import securityAlertRepository
+from ...security_alert.services.security_alerts_service import securityAlertService
 
 
 async def verify_and_alert() -> dict:
     result = await audit_chain.check_and_report()
     if not result["ok"]:
-        await securityAlertRepository.save_alert(
+        await securityAlertService.save_alert(
             "audit_chain_broken",
             {
                 "subject": f"seq-{result['broken_seq']}",

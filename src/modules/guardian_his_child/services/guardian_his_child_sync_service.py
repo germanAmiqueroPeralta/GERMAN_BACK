@@ -16,7 +16,8 @@ from uuid import UUID
 
 from ....core.logger.logger import logger
 from ...guardian.domain.guardian_domain import Guardian
-from ...guardian.repositories.guardian_pending_link_repository import approve_pending_link
+# Se importa el modulo (no el objeto): guardians_service tambien importa este archivo (import circular).
+from ...guardian.services import guardians_service
 from ...his.services.his_service import hisService
 from ..domain.guardian_his_child_domain import GuardianHisChild
 from ..repositories.guardian_his_child_repositories import guardianHisChildRepository
@@ -56,7 +57,7 @@ async def sync_from_his(guardian: Optional[Guardian], linked_by: Optional[UUID] 
             )
             changed += created is not None
         elif not link.verified:
-            changed += await approve_pending_link("his", guardian.id, child.document_number, linked_by)
+            changed += await guardians_service.guardianService.approve_pending_link("his", guardian.id, child.document_number, linked_by)
 
     if changed:
         logger.info(f"Vinculos automaticos desde HIS: {changed} para el padre {guardian.id}")

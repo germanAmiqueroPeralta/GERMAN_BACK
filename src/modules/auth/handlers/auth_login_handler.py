@@ -23,9 +23,9 @@ from ...role.services.roles_service import roleService
 from ...security_alert.services.security_alerts_service import securityAlertService
 from ...session.domain.session_domain import Session
 from ...session.services.sessions_service import sessionService
-from ...user.repositories.user_repositories import userRepository
 from ...user.services.users_service import userService
-from ..repositories.auth_event_repository import log_auth_event
+from ...user.services.users_service import userService
+from ..services.auth_events_service import log_auth_event
 from ..services import auth_mfa_service as mfa
 from ...security_alert.services.security_alerts_service import securityAlertService as alerts
 from .login_rate_limiter import allow_login_attempt, register_unknown_login_failure, unknown_login_locked_until
@@ -55,12 +55,12 @@ async def check_credentials(body: LoginRequest):
     if user is None:
         locked_until = unknown_login_locked_until(body.username)
         if locked_until is not None:
-            await userRepository.locked_until(NIL_USER)
+            await userService.locked_until(NIL_USER)
             await log_auth_event("LOGIN_FAILED", None, "blocked", {"username": body.username, "reason": "locked"})
             return None, error(429, lock_message(locked_until), ValueError("locked unknown user"))
-        await userRepository.locked_until(NIL_USER)
+        await userService.locked_until(NIL_USER)
         burn_password_check(body.password)
-        await userRepository.register_login_failure(NIL_USER, config.login_max_attempts, config.login_lock_minutes * 60)
+        await userService.register_login_failure(NIL_USER, config.login_max_attempts, config.login_lock_minutes * 60)
         locked_until = register_unknown_login_failure(body.username)
         await log_auth_event("LOGIN_FAILED", None, "failed", {"username": body.username, "reason": "unknown_user"})
         if locked_until is not None:
@@ -69,13 +69,13 @@ async def check_credentials(body: LoginRequest):
             return None, error(429, lock_message(locked_until), ValueError("unknown user locked"))
         return None, error(401, "Usuario o contrasena incorrectos", ValueError("invalid credentials"))
 
-    locked_until = await userRepository.locked_until(user.id)
+    locked_until = await userService.locked_until(user.id)
     if locked_until is not None:
         await log_auth_event("LOGIN_FAILED", user.id, "blocked", {"username": body.username, "reason": "locked"})
         return None, error(429, lock_message(locked_until), ValueError(f"user_id={user.id} locked"))
 
     if not verify_password(body.password, user.password_hash):
-        locked_until = await userRepository.register_login_failure(
+        locked_until = await userService.register_login_failure(
             user.id, config.login_max_attempts, config.login_lock_minutes * 60
         )
         await log_auth_event("LOGIN_FAILED", user.id, "failed", {"username": body.username, "reason": "bad_password"})
@@ -85,7 +85,7 @@ async def check_credentials(body: LoginRequest):
             return None, error(429, lock_message(locked_until), ValueError(f"user_id={user.id} locked"))
         return None, error(401, "Usuario o contrasena incorrectos", ValueError("invalid credentials"))
 
-    await userRepository.reset_login_failures(user.id)
+    await userService.reset_login_failures(user.id)
     return user, None
 
 
@@ -110,7 +110,7 @@ async def login_handler(request: Request, body: LoginRequest):
             await log_auth_event("LOGIN_FAILED", user.id, "blocked", {"reason": "blocked"})
             return error(403, f"La cuenta esta bloqueada{reason}", ValueError(f"user_id={user.id}"))
 
-        security = await userRepository.security(user.id)
+        security = await userService.security(user.id)
         expires = mfa.temp_password_expires_at(security)
         if expires is not None and expires < datetime.now(timezone.utc):
             await log_auth_event("LOGIN_FAILED", user.id, "blocked", {"reason": "temp_password_expired"})
@@ -142,11 +142,11 @@ async def mfa_login_handler(request: Request, body: MfaLoginRequest):
         user = await userService.get_by_id(user_id)
         if user is None or not user.active or user.blocked:
             return error(403, "La cuenta no esta habilitada", ValueError(f"user_id={user_id}"))
-        locked_until = await userRepository.locked_until(user.id)
+        locked_until = await userService.locked_until(user.id)
         if locked_until is not None:
             return error(429, lock_message(locked_until), ValueError("locked"))
         if not await mfa.verify_code(user.id, body.code):
-            locked_until = await userRepository.register_login_failure(
+            locked_until = await userService.register_login_failure(
                 user.id, config.login_max_attempts, config.login_lock_minutes * 60
             )
             await log_auth_event("MFA_FAILED", user.id, "failed")
@@ -155,7 +155,7 @@ async def mfa_login_handler(request: Request, body: MfaLoginRequest):
                 await alerts.scan_auth(user.id)
                 return error(429, lock_message(locked_until), ValueError("mfa locked"))
             return error(401, "El codigo de verificacion no es valido", ValueError("bad mfa code"))
-        await userRepository.reset_login_failures(user.id)
+        await userService.reset_login_failures(user.id)
         return await start_session(request, user, None)
 
     except Exception as err:
@@ -180,7 +180,7 @@ async def start_session(request: Request, user, password: str | None):
         set_audit_context(device_id=str(device.id))
 
         if password is not None and needs_rehash(user.password_hash):
-            await userRepository.rehash_password(user.id, hash_password(password))
+            await userService.rehash_password(user.id, hash_password(password))
 
         session_id = uuid4()
         token = create_access_token(

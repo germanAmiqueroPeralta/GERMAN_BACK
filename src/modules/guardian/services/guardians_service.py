@@ -15,6 +15,7 @@ class GuardianService:
     get_by_id = staticmethod(get_by_id)
     update = staticmethod(update)
     delete = staticmethod(delete)
+    approve_pending_link = staticmethod(guardianRepository.approve_pending_link)
     check_account = staticmethod(check_account)
     create_account = staticmethod(create_account)
     validate_new_account = staticmethod(validate_new_account)

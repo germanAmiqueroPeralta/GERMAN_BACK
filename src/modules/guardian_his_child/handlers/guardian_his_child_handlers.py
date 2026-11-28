@@ -10,10 +10,9 @@ from ....core.http.list import list_response
 from ....core.http.succes import success
 from ....core.http.uuid_param import InvalidUUIDError, parse_uuid
 from ...his.domain.his_domain import clean
-from ...his.repositories.his_population_repository import get_children_by_documents
 from ..domain.guardian_his_child_domain import GuardianHisChild
 from ..domain.guardian_his_child_errors import GuardianHisChildConflictError, GuardianHisChildValidationError
-from ..repositories.guardian_his_exclusion_repository import add_exclusion, remove_exclusion
+from ...his.services.his_service import hisService
 from ..services.guardian_his_children_service import guardianHisChildService
 
 Relationship = Literal["Madre", "Padre", "Abuelo(a)", "Tío(a)", "Hermano(a)", "Apoderado"]
@@ -52,7 +51,7 @@ async def create_handler(request: Request, body: GuardianHisChildCreateRequest):
             )
         )
         # Vinculado a mano: si antes se habia desvinculado a proposito, deja de estar excluido.
-        await remove_exclusion(link.guardian_id, link.document_number)
+        await guardianHisChildService.remove_exclusion(link.guardian_id, link.document_number)
         return success(201, "Nino de HIS-MINSA vinculado al padre correctamente", link.to_dict())
 
     except InvalidUUIDError as err:
@@ -79,7 +78,7 @@ async def get_all_handler(guardian_id: str | None, document_number: str | None):
 
         # Nombre del nino segun HIS (si la BD lo trae), para mostrarlo en la lista de padres.
         try:
-            his = await get_children_by_documents(sorted({link.document_number for link in links}))
+            his = await hisService.children_by_documents(sorted({link.document_number for link in links}))
         except Exception:
             his = {}
         for row in rows:
@@ -131,7 +130,7 @@ async def delete_handler(guardian_id: str, document_number: str, request: Option
 
         # Desvinculado a proposito: la vinculacion automatica desde HIS no lo vuelve a agregar.
         user = getattr(request.state, "user", None) if request is not None else None
-        await add_exclusion(guardian_uuid, document_number, parse_uuid(user["sub"], "sub") if user else None)
+        await guardianHisChildService.add_exclusion(guardian_uuid, document_number, parse_uuid(user["sub"], "sub") if user else None)
         return success(200, "Nino de HIS-MINSA desvinculado del padre")
 
     except InvalidUUIDError as err:
