@@ -6,9 +6,9 @@ from pydantic import BaseModel, Field
 from ....core.http.error import error
 from ....core.http.succes import success
 from ....core.security.access_error import AccessDeniedError
-from ...session.repositories.session_repositories import sessionRepository
+from ...session.services.sessions_service import sessionService
 from ...user.services.users_service import userService
-from ..repositories.auth_event_repository import log_auth_event
+from ..services.auth_events_service import log_auth_event
 from ..services import auth_mfa_service as mfa
 from .auth_login_handler import lock_message
 
@@ -82,7 +82,7 @@ async def mfa_disable_handler(request: Request, body: MfaDisableRequest):
 async def my_sessions_handler(request: Request):
     async def action():
         user_id, session_id = ids(request)
-        rows = await sessionRepository.list_active_of_user(user_id)
+        rows = await sessionService.list_active_of_user(user_id)
         data = [
             {**{k: (v.isoformat() if hasattr(v, "isoformat") else str(v) if k == "id" else v) for k, v in row.items()},
              "current": row["id"] == session_id}
@@ -96,7 +96,7 @@ async def revoke_my_session_handler(request: Request, session_id: UUID, body: Pa
     async def action():
         user_id, _ = ids(request)
         await mfa.confirm_password(await userService.get_by_id(user_id), body.password)
-        if not await sessionRepository.revoke_own(user_id, session_id):
+        if not await sessionService.revoke_own(user_id, session_id):
             return error(404, "Sesion no encontrada o ya cerrada")
         await log_auth_event("SESSION_REVOKED", user_id, "successful", {"session_id": str(session_id)})
         return success(200, "Sesion cerrada")
@@ -107,7 +107,7 @@ async def revoke_my_other_sessions_handler(request: Request, body: PasswordConfi
     async def action():
         user_id, session_id = ids(request)
         await mfa.confirm_password(await userService.get_by_id(user_id), body.password)
-        closed = await sessionRepository.revoke_all_of_user(user_id, "revoked_by_user", session_id)
+        closed = await sessionService.revoke_all_of_user(user_id, "revoked_by_user", session_id)
         await log_auth_event("SESSION_REVOKED", user_id, "successful", {"scope": "others", "closed_sessions": closed})
         return success(200, "Se cerraron tus demas sesiones")
     return await _run(action)

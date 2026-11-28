@@ -1,6 +1,6 @@
 from uuid import UUID
 
-from ...guardian_his_child.repositories.guardian_his_exclusion_repository import add_exclusion
+from ...guardian_his_child.services.guardian_his_children_service import guardianHisChildService
 from ...guardian_his_child.services.guardian_his_child_sync_service import safe_sync_from_his
 from ..repositories.guardian_repositories import guardianRepository
 
@@ -21,5 +21,5 @@ async def reject_pending_link(source: str, guardian_id: UUID, child_key: str, re
     rejected = await guardianRepository.reject_pending_link(source, guardian_id, child_key)
     if rejected and source == "his":
         # Rechazado a proposito: la vinculacion automatica desde HIS no lo vuelve a agregar.
-        await add_exclusion(guardian_id, child_key, rejected_by)
+        await guardianHisChildService.add_exclusion(guardian_id, child_key, rejected_by)
     return rejected

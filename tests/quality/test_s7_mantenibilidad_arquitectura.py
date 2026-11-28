@@ -33,7 +33,8 @@ def imports_of(path: Path) -> list[tuple[str, list[str]]]:
         if isinstance(node, ast.Import):
             found += [(alias.name, []) for alias in node.names]
         elif isinstance(node, ast.ImportFrom):
-            found.append(((node.module or ""), [alias.name for alias in node.names]))
+            # Se conservan los puntos del import relativo ("...user.repositories"): indican de que modulo viene.
+            found.append(("." * node.level + (node.module or ""), [alias.name for alias in node.names]))
     return found
 
 
@@ -71,6 +72,33 @@ def test_servicios_acceden_a_datos_solo_por_repositorios(path):
     for module, names in imports_of(path):
         if module.endswith(DATA_ACCESS):
             assert set(names) <= ALLOWED_NAMES, f"{rel(path)} usa {names} de {module}: deberia pasar por un repositorio"
+
+
+# ADR-002: el handler (presentacion) llama al servicio, no al repositorio.
+# Unica excepcion, a proposito: las estadisticas de HIS leen el modelo de lectura precalculado
+# (tablas his_coverage_*) directamente: es el lado de consulta de CQRS, sin reglas de negocio.
+CQRS_READ_HANDLERS = {"his/handlers/his_population_handlers.py"}
+
+
+@pytest.mark.parametrize("path", [p for p in files("handlers") if rel(p) not in CQRS_READ_HANDLERS], ids=rel)
+def test_handlers_no_usan_repositorios(path):
+    for module, _ in imports_of(path):
+        assert ".repositories" not in module, f"{rel(path)} usa {module}: debe pasar por un servicio"
+
+
+def module_of(path: Path) -> str:
+    return rel(path).split("/")[0]
+
+
+# ADR-003: un modulo usa los SERVICIOS de otro modulo, nunca sus repositorios.
+@pytest.mark.parametrize("path", files("services") + files("handlers"), ids=rel)
+def test_modulos_no_usan_repositorios_de_otros_modulos(path):
+    own = module_of(path)
+    for module, _ in imports_of(path):
+        if ".repositories" in module:
+            parts = module.lstrip(".").split(".")
+            other = parts[0] if module.startswith("...") else own
+            assert other == own, f"{rel(path)} usa el repositorio de '{other}': debe usar su servicio"
 
 
 def test_la_deuda_tecnica_listada_sigue_existiendo():

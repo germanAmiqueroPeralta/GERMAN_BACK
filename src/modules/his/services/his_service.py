@@ -1,6 +1,7 @@
 from .his_find_child_service import find_child
 from .his_followup_service import followup
 from .his_guardians_service import children_of, confirm_guardian, guardians_of
+from ..repositories.his_population_repository import get_children_by_documents
 
 
 class HisService:
@@ -9,6 +10,7 @@ class HisService:
     guardians_of = staticmethod(guardians_of)
     children_of = staticmethod(children_of)
     confirm_guardian = staticmethod(confirm_guardian)
+    children_by_documents = staticmethod(get_children_by_documents)
 
 
 hisService = HisService()

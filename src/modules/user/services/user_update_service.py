@@ -4,7 +4,7 @@ from ....core.security.access_error import AccessDeniedError
 from ...role.services.role_access_service import ensure_can_assign
 from ...role.services.roles_service import roleService
 from ..domain.user_domain import User
-from ...session.repositories.session_repositories import sessionRepository
+from ...session.services.sessions_service import sessionService
 from ..repositories.user_repositories import userRepository
 from .user_access_service import ensure_can_manage
 from .user_validate_role_service import validate_role_and_regions
@@ -36,11 +36,11 @@ async def update(caller_id: UUID, user: User, current: User) -> User | None:
 
     if updated is not None:
         if user.password_hash != current.password_hash:
-            await sessionRepository.revoke_all_of_user(current.id, "password_reset")
+            await sessionService.revoke_all_of_user(current.id, "password_reset")
             if not is_self:
                 await userRepository.mark_temporary(current.id)
         elif (user.blocked and not current.blocked) or (current.active and not user.active):
-            await sessionRepository.revoke_all_of_user(current.id, "user_blocked" if user.blocked else "user_deactivated")
+            await sessionService.revoke_all_of_user(current.id, "user_blocked" if user.blocked else "user_deactivated")
 
     invalidate_permission_cache()
     return updated

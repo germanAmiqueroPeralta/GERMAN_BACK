@@ -5,7 +5,7 @@ from ....core.security.password import hash_password
 from ....core.security.password_policy import PasswordPolicyError, ensure_strong_password
 from ...role.services.roles_service import roleService
 from ...user.domain.user_domain import User
-from ...user.repositories.user_repositories import userRepository
+from ...user.services.users_service import userService
 from ...user.services.users_service import userService
 from ..domain.guardian_domain import Guardian
 from ..domain.guardian_errors import GuardianValidationError
@@ -51,6 +51,6 @@ async def create_account(guardian: Guardian, username: str, password: str, tempo
     )
 
     if temporary:
-        await userRepository.mark_temporary(user.id)
+        await userService.mark_temporary(user.id)
 
     return await guardianRepository.update(replace(guardian, user_id=user.id))

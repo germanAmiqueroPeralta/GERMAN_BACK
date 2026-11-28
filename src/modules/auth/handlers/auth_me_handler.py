@@ -5,7 +5,7 @@ from fastapi import Request
 from ....core.http.error import error
 from ....core.http.succes import success
 from ...role.services.roles_service import roleService
-from ...user.repositories.user_repositories import userRepository
+from ...user.services.users_service import userService
 from ...user.services.users_service import userService
 from ..services import auth_mfa_service as mfa
 
@@ -20,7 +20,7 @@ async def get_me_handler(request: Request):
             return error(404, "Usuario no encontrado", ValueError(f"user_id={payload['sub']}"))
 
         role = await roleService.get_by_id(user.role_id)
-        security = await userRepository.security(user.id)
+        security = await userService.security(user.id)
         expires = mfa.temp_password_expires_at(security)
         required = mfa.required_for(role.name if role else None)
         return success(

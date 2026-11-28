@@ -11,7 +11,7 @@ from ....core.security.cookies import ACCESS_TOKEN_COOKIE, clear_auth_cookie
 from ....core.security.jwt import decode_access_token
 from ....core.security.tokens import hash_token
 from ...session.services.sessions_service import sessionService
-from ..repositories.auth_event_repository import log_auth_event
+from ..services.auth_events_service import log_auth_event
 
 
 async def logout_handler(request: Request):
