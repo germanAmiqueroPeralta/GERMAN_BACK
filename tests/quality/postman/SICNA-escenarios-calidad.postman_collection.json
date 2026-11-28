@@ -1,0 +1,1742 @@
+{
+  "info": {
+    "name": "SICNA - Escenarios de atributos de calidad",
+    "description": "Pruebas de los escenarios de calidad de SICNA (seguridad, integridad, trazabilidad y disponibilidad). Ejecutar con Newman; ver tests/quality/README.md.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "item": [
+    {
+      "name": "00 Preparacion (datos de referencia)",
+      "item": [
+        {
+          "name": "Login padre",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/api/auth/login",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "auth",
+                "login"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\"username\": \"{{guardian_user}}\", \"password\": \"{{guardian_pass}}\"}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Login padre: 200\", () => pm.response.to.have.status(200));",
+                  "const u = pm.response.json().data;",
+                  "pm.collectionVariables.set(\"padre_user_id\", u.id);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Portal del padre: sus hijos",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/api/portal",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "portal"
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"200\", () => pm.response.to.have.status(200));",
+                  "const own = pm.response.json().data.children.map(c => c.id);",
+                  "pm.collectionVariables.set(\"own_child_ids\", JSON.stringify(own));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Login coordinador",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/api/auth/login",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "auth",
+                "login"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\"username\": \"{{staff_user}}\", \"password\": \"{{staff_pass}}\"}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Login coordinador: 200\", () => pm.response.to.have.status(200));",
+                  "const u = pm.response.json().data;",
+                  "pm.collectionVariables.set(\"coordinador_user_id\", u.id);",
+                  "pm.collectionVariables.set(\"staff_role_id\", u.role_id);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Padron: elegir un nino AJENO al padre",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/api/children",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "children"
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"200\", () => pm.response.to.have.status(200));",
+                  "const own = JSON.parse(pm.collectionVariables.get(\"own_child_ids\"));",
+                  "const foreign = pm.response.json().data.find(c => c.active && !own.includes(c.id));",
+                  "pm.test(\"Existe un nino que no es hijo del padre\", () => pm.expect(foreign).to.exist);",
+                  "pm.collectionVariables.set(\"foreign_child_id\", foreign.id);",
+                  "pm.collectionVariables.set(\"foreign_child_name\", foreign.first_names);",
+                  "pm.collectionVariables.set(\"facility_id\", foreign.health_facility_id);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Catalogo: paquetes",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/api/care-packages",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "care-packages"
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"200\", () => pm.response.to.have.status(200));",
+                  "const pkgs = pm.response.json().data.filter(p => p.active && !p.at_risk_newborn_only).map(p => p.id);",
+                  "pm.collectionVariables.set(\"package_ids\", JSON.stringify(pkgs));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Catalogo: elegir una prestacion de 0 dias",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/api/care-services",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "care-services"
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"200\", () => pm.response.to.have.status(200));",
+                  "const pkgs = JSON.parse(pm.collectionVariables.get(\"package_ids\"));",
+                  "const svc = pm.response.json().data.find(s => s.active && pkgs.includes(s.package_id) && s.min_age_days === 0);",
+                  "pm.test(\"Existe una prestacion aplicable a un recien nacido\", () => pm.expect(svc).to.exist);",
+                  "pm.collectionVariables.set(\"service_id\", svc.id);"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "S1 Seguridad - el padre solo accede a sus hijos",
+      "description": "Fuente: padre autenticado. Estimulo: entra a secciones administrativas o reclama por un nino ajeno. Medida: 100 % rechazado (403) sin datos del otro nino.",
+      "item": [
+        {
+          "name": "Login padre",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/api/auth/login",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "auth",
+                "login"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\"username\": \"{{guardian_user}}\", \"password\": \"{{guardian_pass}}\"}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Login padre: 200\", () => pm.response.to.have.status(200));",
+                  "const u = pm.response.json().data;",
+                  "pm.collectionVariables.set(\"padre_user_id\", u.id);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Padre -> listado de usuarios",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/api/users",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "users"
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Responde 403\", () => pm.response.to.have.status(403));",
+                  "pm.test(\"Indica el permiso que falta (user.get)\", () => pm.expect(pm.response.json().msg).to.include(\"user.get\"));",
+                  "pm.test(\"No devuelve datos\", () => pm.expect(pm.response.json().data).to.be.undefined);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Padre -> padron completo de ninos",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/api/children",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "children"
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Responde 403\", () => pm.response.to.have.status(403));",
+                  "pm.test(\"Indica el permiso que falta (child.get)\", () => pm.expect(pm.response.json().msg).to.include(\"child.get\"));",
+                  "pm.test(\"No devuelve datos\", () => pm.expect(pm.response.json().data).to.be.undefined);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Padre -> ficha de un nino ajeno",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/api/children/{{foreign_child_id}}",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "children",
+                "{{foreign_child_id}}"
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Responde 403\", () => pm.response.to.have.status(403));",
+                  "pm.test(\"Indica el permiso que falta (child.get)\", () => pm.expect(pm.response.json().msg).to.include(\"child.get\"));",
+                  "pm.test(\"No devuelve datos\", () => pm.expect(pm.response.json().data).to.be.undefined);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Padre -> auditoria",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/api/audit-logs",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "audit-logs"
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Responde 403\", () => pm.response.to.have.status(403));",
+                  "pm.test(\"Indica el permiso que falta (audit_log.get)\", () => pm.expect(pm.response.json().msg).to.include(\"audit_log.get\"));",
+                  "pm.test(\"No devuelve datos\", () => pm.expect(pm.response.json().data).to.be.undefined);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Padre -> crear control CRED",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/api/child-controls",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "child-controls"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\"child_id\": \"{{foreign_child_id}}\", \"service_id\": \"{{service_id}}\"}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Responde 403\", () => pm.response.to.have.status(403));",
+                  "pm.test(\"Indica el permiso que falta (child_control.post)\", () => pm.expect(pm.response.json().msg).to.include(\"child_control.post\"));",
+                  "pm.test(\"No devuelve datos\", () => pm.expect(pm.response.json().data).to.be.undefined);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Padre -> reclamo sobre un nino AJENO",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/api/portal/claims",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "portal",
+                "claims"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\"child_id\": \"{{foreign_child_id}}\", \"message\": \"Prueba de seguridad automatizada\"}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Responde 403\", () => pm.response.to.have.status(403));",
+                  "pm.test(\"No revela datos del otro nino\", () => {",
+                  "  pm.expect(pm.response.text()).to.not.include(pm.collectionVariables.get(\"foreign_child_name\"));",
+                  "  pm.expect(pm.response.json().data).to.be.undefined;",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Portal: solo aparecen sus propios hijos",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/api/portal",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "portal"
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"200\", () => pm.response.to.have.status(200));",
+                  "const ids = pm.response.json().data.children.map(c => c.id);",
+                  "pm.test(\"El nino ajeno no aparece\", () => pm.expect(ids).to.not.include(pm.collectionVariables.get(\"foreign_child_id\")));"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "S2 Seguridad - el coordinador no administra la plataforma",
+      "description": "Fuente: coordinador autenticado. Estimulo: crear usuario, cambiar permisos de un rol, bloquear un dispositivo. Medida: 100 % rechazado (403) indicando el permiso.",
+      "item": [
+        {
+          "name": "Login coordinador",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/api/auth/login",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "auth",
+                "login"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\"username\": \"{{staff_user}}\", \"password\": \"{{staff_pass}}\"}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Login coordinador: 200\", () => pm.response.to.have.status(200));",
+                  "const u = pm.response.json().data;",
+                  "pm.collectionVariables.set(\"coordinador_user_id\", u.id);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Coordinador -> crear usuario",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/api/users",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "users"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\"username\": \"intruso\", \"password\": \"Clave-Segura-2026\", \"role_id\": \"{{staff_role_id}}\", \"full_name\": \"Intruso\"}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Responde 403\", () => pm.response.to.have.status(403));",
+                  "pm.test(\"Indica el permiso que falta (user.post)\", () => pm.expect(pm.response.json().msg).to.include(\"user.post\"));",
+                  "pm.test(\"No devuelve datos\", () => pm.expect(pm.response.json().data).to.be.undefined);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Coordinador -> cambiar permisos de su propio rol",
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/api/roles/{{staff_role_id}}",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "roles",
+                "{{staff_role_id}}"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\"permission_ids\": []}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Responde 403\", () => pm.response.to.have.status(403));",
+                  "pm.test(\"Indica el permiso que falta (role.put)\", () => pm.expect(pm.response.json().msg).to.include(\"role.put\"));",
+                  "pm.test(\"No devuelve datos\", () => pm.expect(pm.response.json().data).to.be.undefined);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Coordinador -> bloquear un dispositivo",
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/api/devices/{{$randomUUID}}",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "devices",
+                "{{$randomUUID}}"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\"trusted\": false, \"blocked_reason\": \"prueba\"}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Responde 403\", () => pm.response.to.have.status(403));",
+                  "pm.test(\"Indica el permiso que falta (device.put)\", () => pm.expect(pm.response.json().msg).to.include(\"device.put\"));",
+                  "pm.test(\"No devuelve datos\", () => pm.expect(pm.response.json().data).to.be.undefined);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Coordinador -> eliminar un usuario",
+          "request": {
+            "method": "DELETE",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/api/users/{{$randomUUID}}",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "users",
+                "{{$randomUUID}}"
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Responde 403\", () => pm.response.to.have.status(403));",
+                  "pm.test(\"Indica el permiso que falta (user.delete)\", () => pm.expect(pm.response.json().msg).to.include(\"user.delete\"));",
+                  "pm.test(\"No devuelve datos\", () => pm.expect(pm.response.json().data).to.be.undefined);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Coordinador -> sincronizar territorio HIS",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/api/his/territory/sync",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "his",
+                "territory",
+                "sync"
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Responde 403\", () => pm.response.to.have.status(403));",
+                  "pm.test(\"Indica el permiso que falta (region.post)\", () => pm.expect(pm.response.json().msg).to.include(\"region.post\"));",
+                  "pm.test(\"No devuelve datos\", () => pm.expect(pm.response.json().data).to.be.undefined);"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "S5 Integridad - controles CRED validos y sin duplicados",
+      "description": "Estimulo: registrar controles con fechas imposibles o repetidos. Medida: 0 controles invalidos o duplicados guardados.",
+      "item": [
+        {
+          "name": "Login coordinador",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/api/auth/login",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "auth",
+                "login"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\"username\": \"{{staff_user}}\", \"password\": \"{{staff_pass}}\"}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Login coordinador: 200\", () => pm.response.to.have.status(200));",
+                  "const u = pm.response.json().data;",
+                  "pm.collectionVariables.set(\"coordinador_user_id\", u.id);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Crear nino de prueba (QA)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/api/children",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "children"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\"padron_code\": \"{{qa_padron}}\", \"first_names\": \"Nino\", \"last_names\": \"Prueba Calidad\", \"birth_date\": \"{{qa_birth}}\", \"gender\": \"F\", \"health_facility_id\": \"{{facility_id}}\"}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const d = new Date(Date.now() - 20 * 86400000).toISOString().slice(0, 10);",
+                  "pm.collectionVariables.set(\"qa_birth\", d);",
+                  "pm.collectionVariables.set(\"qa_padron\", \"QA-\" + Date.now());"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"201\", () => pm.response.to.have.status(201));",
+                  "const c = pm.response.json().data;",
+                  "pm.collectionVariables.set(\"qa_child_id\", c.id);",
+                  "pm.collectionVariables.set(\"qa_birth_date\", c.birth_date);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Control con fecha ANTERIOR al nacimiento",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/api/child-controls",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "child-controls"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\"child_id\": \"{{qa_child_id}}\", \"service_id\": \"{{service_id}}\", \"status\": \"completed\", \"completed_date\": \"{{before_birth}}\"}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const b = new Date(pm.collectionVariables.get(\"qa_birth_date\"));",
+                  "pm.collectionVariables.set(\"before_birth\", new Date(b.getTime() - 86400000).toISOString().slice(0, 10));"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Rechazado con 400\", () => pm.response.to.have.status(400));",
+                  "pm.test(\"Explica la regla\", () => pm.expect(pm.response.json().msg).to.include(\"fecha de nacimiento\"));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Control con fecha FUTURA",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/api/child-controls",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "child-controls"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\"child_id\": \"{{qa_child_id}}\", \"service_id\": \"{{service_id}}\", \"status\": \"completed\", \"completed_date\": \"{{tomorrow}}\"}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.collectionVariables.set(\"tomorrow\", new Date(Date.now() + 2 * 86400000).toISOString().slice(0, 10));"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Rechazado con 400\", () => pm.response.to.have.status(400));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Control 'completed' sin fecha",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/api/child-controls",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "child-controls"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\"child_id\": \"{{qa_child_id}}\", \"service_id\": \"{{service_id}}\", \"status\": \"completed\"}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Rechazado con 400\", () => pm.response.to.have.status(400));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Control valido",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/api/child-controls",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "child-controls"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\"child_id\": \"{{qa_child_id}}\", \"service_id\": \"{{service_id}}\", \"status\": \"completed\", \"completed_date\": \"{{today}}\"}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.collectionVariables.set(\"today\", new Date().toISOString().slice(0, 10));"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Creado con 201\", () => pm.response.to.have.status(201));",
+                  "pm.collectionVariables.set(\"qa_control_id\", pm.response.json().data.id);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "El MISMO control otra vez (duplicado)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/api/child-controls",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "child-controls"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\"child_id\": \"{{qa_child_id}}\", \"service_id\": \"{{service_id}}\", \"status\": \"completed\", \"completed_date\": \"{{today}}\"}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Rechazado con 409\", () => pm.response.to.have.status(409));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Solo quedo 1 control guardado",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/api/child-controls?child_id={{qa_child_id}}",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "child-controls"
+              ],
+              "query": [
+                {
+                  "key": "child_id",
+                  "value": "{{qa_child_id}}"
+                }
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"200\", () => pm.response.to.have.status(200));",
+                  "const rows = pm.response.json().data.filter(c => c.service_id === pm.collectionVariables.get(\"service_id\"));",
+                  "pm.test(\"0 invalidos y 0 duplicados: exactamente 1 control\", () => pm.expect(rows.length).to.eql(1));"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "S6 Trazabilidad - todo cambio queda auditado",
+      "description": "Estimulo: se modifica un nino y se registra un control. Medida: 100 % de los cambios con autor, accion, tabla y valores; cadena de auditoria integra.",
+      "item": [
+        {
+          "name": "Login admin",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/api/auth/login",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "auth",
+                "login"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\"username\": \"{{admin_user}}\", \"password\": \"{{admin_pass}}\"}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Login admin: 200\", () => pm.response.to.have.status(200));",
+                  "const u = pm.response.json().data;",
+                  "pm.collectionVariables.set(\"admin_user_id\", u.id);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Modificar el nino de prueba",
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/api/children/{{qa_child_id}}",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "children",
+                "{{qa_child_id}}"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\"address\": \"Jr. Calidad 123 (prueba automatizada)\"}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"200\", () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Auditoria del nino: UPDATE con autor y valores",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/api/audit-logs?affected_table=children&record_id={{qa_child_id}}",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "audit-logs"
+              ],
+              "query": [
+                {
+                  "key": "affected_table",
+                  "value": "children"
+                },
+                {
+                  "key": "record_id",
+                  "value": "{{qa_child_id}}"
+                }
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"200\", () => pm.response.to.have.status(200));",
+                  "const logs = pm.response.json().data;",
+                  "const upd = logs.find(l => l.action === \"UPDATE\");",
+                  "pm.test(\"Hay un registro UPDATE\", () => pm.expect(upd).to.exist);",
+                  "pm.test(\"Autor = administrador\", () => pm.expect(upd.user_id).to.eql(pm.collectionVariables.get(\"admin_user_id\")));",
+                  "pm.test(\"Guarda el valor nuevo\", () => pm.expect(JSON.stringify(upd.details)).to.include(\"Jr. Calidad 123\"));",
+                  "pm.test(\"Tambien quedo el INSERT (alta)\", () => pm.expect(logs.some(l => l.action === \"INSERT\")).to.be.true);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Auditoria del control: INSERT por el coordinador",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/api/audit-logs?affected_table=child_controls&record_id={{qa_control_id}}",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "audit-logs"
+              ],
+              "query": [
+                {
+                  "key": "affected_table",
+                  "value": "child_controls"
+                },
+                {
+                  "key": "record_id",
+                  "value": "{{qa_control_id}}"
+                }
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"200\", () => pm.response.to.have.status(200));",
+                  "const ins = pm.response.json().data.find(l => l.action === \"INSERT\");",
+                  "pm.test(\"Hay un registro INSERT\", () => pm.expect(ins).to.exist);",
+                  "pm.test(\"Autor = coordinador\", () => pm.expect(ins.user_id).to.eql(pm.collectionVariables.get(\"coordinador_user_id\")));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Cadena de auditoria integra (HMAC encadenado)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/api/audit-logs/verify",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "audit-logs",
+                "verify"
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"200\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"ok = true (nadie altero la auditoria)\", () => pm.expect(pm.response.json().data.ok).to.be.true);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Limpieza: borrar control de prueba",
+          "request": {
+            "method": "DELETE",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/api/child-controls/{{qa_control_id}}",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "child-controls",
+                "{{qa_control_id}}"
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"200\", () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Limpieza: desactivar nino de prueba",
+          "request": {
+            "method": "DELETE",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/api/children/{{qa_child_id}}",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "children",
+                "{{qa_child_id}}"
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"200\", () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "S4 Disponibilidad - HIS-MINSA no responde",
+      "description": "Ejecutar contra un backend cuyo MSSQL_HOST no responde (ver README de pruebas). Medida: el resto de SICNA sigue funcionando y HIS responde 503 en <= 6 s.",
+      "item": [
+        {
+          "name": "Login padre",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/api/auth/login",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "auth",
+                "login"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\"username\": \"{{guardian_user}}\", \"password\": \"{{guardian_pass}}\"}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Login padre: 200\", () => pm.response.to.have.status(200));",
+                  "const u = pm.response.json().data;",
+                  "pm.collectionVariables.set(\"padre_user_id\", u.id);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Portal del padre con HIS caido",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/api/portal",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "portal"
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"El portal sigue respondiendo (200)\", () => pm.response.to.have.status(200));",
+                  "const d = pm.response.json().data;",
+                  "pm.test(\"Muestra igual los hijos registrados en SICNA\", () => pm.expect(d.children.length).to.be.above(0));",
+                  "pm.test(\"Responde en <= 6 s\", () => pm.expect(pm.response.responseTime).to.be.below(6000));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Login coordinador",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/api/auth/login",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "auth",
+                "login"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\"username\": \"{{staff_user}}\", \"password\": \"{{staff_pass}}\"}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Login coordinador: 200\", () => pm.response.to.have.status(200));",
+                  "const u = pm.response.json().data;",
+                  "pm.collectionVariables.set(\"coordinador_user_id\", u.id);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Consulta a HIS con HIS caido",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/api/his/children/00000000",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "his",
+                "children",
+                "00000000"
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Responde 503 (servicio no disponible)\", () => pm.response.to.have.status(503));",
+                  "pm.test(\"Mensaje claro\", () => pm.expect(pm.response.json().msg).to.include(\"HIS-MINSA\"));",
+                  "pm.test(\"Responde en <= 6 s (no se queda colgado)\", () => pm.expect(pm.response.responseTime).to.be.below(6000));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Resumen CRED con HIS caido (degradacion controlada)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/api/his/summary",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "his",
+                "summary"
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Sigue respondiendo (200)\", () => pm.response.to.have.status(200));",
+                  "const d = pm.response.json().data;",
+                  "pm.test(\"Avisa que HIS no esta disponible\", () => pm.expect(d.his_error).to.be.a(\"string\").and.include(\"HIS-MINSA\"));",
+                  "pm.test(\"Muestra igual la cobertura precalculada\", () => pm.expect(d.status).to.exist);",
+                  "pm.test(\"Responde en <= 6 s\", () => pm.expect(pm.response.responseTime).to.be.below(6000));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "El padron de SICNA sigue funcionando",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/api/children",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "children"
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"200\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"Rapido (< 1 s)\", () => pm.expect(pm.response.responseTime).to.be.below(1000));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "El catalogo sigue funcionando",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/api/care-services",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "care-services"
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"200\", () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Estadisticas CRED (precalculadas) siguen disponibles",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/api/his/stats",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "his",
+                "stats"
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"200: se leen de la tabla de cobertura en PostgreSQL, no de HIS\", () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "variable": [
+    {
+      "key": "own_child_ids",
+      "value": ""
+    },
+    {
+      "key": "foreign_child_id",
+      "value": ""
+    },
+    {
+      "key": "foreign_child_name",
+      "value": ""
+    },
+    {
+      "key": "facility_id",
+      "value": ""
+    },
+    {
+      "key": "package_ids",
+      "value": ""
+    },
+    {
+      "key": "service_id",
+      "value": ""
+    },
+    {
+      "key": "staff_role_id",
+      "value": ""
+    },
+    {
+      "key": "qa_child_id",
+      "value": ""
+    },
+    {
+      "key": "qa_birth_date",
+      "value": ""
+    },
+    {
+      "key": "qa_control_id",
+      "value": ""
+    }
+  ]
+}
