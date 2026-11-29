@@ -16,5 +16,6 @@ TEST_ENV = {
     "AUDIT_CHAIN_KEY": "",
     "MFA_ENCRYPTION_KEY": "",
     "MFA_REQUIRED": "false",
+    "INSTANCE_ID": "backend-pruebas",
 }
 os.environ.update(TEST_ENV)

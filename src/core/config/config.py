@@ -2,8 +2,11 @@ from dotenv import load_dotenv
 import base64
 import hashlib
 import hmac
+import ipaddress
 import logging
 import os
+import re
+import socket
 
 load_dotenv()
 
@@ -15,6 +18,8 @@ JWT_ALGORITHMS = ("HS256", "HS384", "HS512")
 SSL_MODES = ("disable", "prefer", "require", "verify-ca", "verify-full")
 MSSQL_ENCRYPTION_MODES = ("off", "request", "require")
 LOCAL_HOSTS = ("127.0.0.1", "localhost", "::1")
+# Identificador de instancia (cabecera X-Instance): texto corto y sin datos sensibles.
+INSTANCE_ID_PATTERN = re.compile(r"[A-Za-z0-9._-]{1,64}")
 
 
 def is_local(host: str) -> bool:
@@ -30,6 +35,19 @@ def _secret(key: str, default: str = "") -> str:
         except OSError as err:
             raise RuntimeError(f"No se pudo leer {key}_FILE ({path}): {err}") from err
     return os.getenv(key, default).strip()
+
+
+def _is_ip(value: str) -> bool:
+    try:
+        ipaddress.ip_address(value)
+        return True
+    except ValueError:
+        return False
+
+
+def _hostname_id() -> str:
+    """Hostname de la maquina o contenedor, reducido a caracteres seguros para una cabecera."""
+    return re.sub(r"[^A-Za-z0-9._-]", "-", socket.gethostname())[:64] or "sicna"
 
 
 class Config:
@@ -59,9 +77,13 @@ class Config:
         os.getenv("COOKIE_SECURE", "false").lower() == "true"
         or os.getenv("APP_ENV", "").strip().lower() == "production"
     )
+    # IPs o rangos CIDR de los proxies de confianza (p. ej. "127.0.0.1,::1,10.0.0.0/16,172.16.0.0/12").
     trusted_proxies: set[str] = {
         item.strip() for item in os.getenv("TRUSTED_PROXIES", "127.0.0.1,::1").split(",") if item.strip()
     }
+    # Encabezado con la IP real del cliente que pone un proxy de confianza (p. ej. "cloudfront-viewer-address").
+    # Solo se lee si la peticion llega desde un proxy de TRUSTED_PROXIES. Vacio = no se usa.
+    client_ip_header: str = os.getenv("CLIENT_IP_HEADER", "").strip().lower()
 
     upload_dir: str = os.getenv("UPLOAD_DIR", "uploads")
 
@@ -82,6 +104,10 @@ class Config:
     login_max_attempts: int = int(os.getenv("LOGIN_MAX_ATTEMPTS", "5"))
     login_lock_minutes: int = int(os.getenv("LOGIN_LOCK_MINUTES", "15"))
     login_rate_limit: int = int(os.getenv("LOGIN_RATE_LIMIT", "10"))
+
+    # Nombre de esta replica del backend, devuelto en la cabecera X-Instance (demostracion de balanceo).
+    # Sin INSTANCE_ID se usa el hostname (en Docker, el id corto del contenedor). Nunca una IP.
+    instance_id: str = os.getenv("INSTANCE_ID", "").strip() or _hostname_id()
 
     @property
     def is_production(self) -> bool:
@@ -132,6 +158,8 @@ class Config:
                 found.append("MFA_ENCRYPTION_KEY no es base64 valido")
         elif self.is_production:
             found.append("MFA_ENCRYPTION_KEY es obligatorio en produccion (python -m scripts.backup_key --generate sirve para crearla)")
+        if not INSTANCE_ID_PATTERN.fullmatch(self.instance_id) or _is_ip(self.instance_id):
+            found.append("INSTANCE_ID solo admite letras, numeros, '.', '_' y '-' (maximo 64 caracteres) y no puede ser una IP")
         return found
 
     def ensure_valid(self) -> None:

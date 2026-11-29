@@ -1,0 +1,159 @@
+# Simulacion local de la arquitectura de AWS (la usa local/simular.ps1).
+#
+#   navegador -> borde (Caddy: hace de CloudFront + ALB)
+#                 https://localhost:8443  (TLS con CA interna de Caddy, como el HTTPS de CloudFront)
+#                 http://localhost:8088   (HTTP plano, como el listener del ALB)
+#                 /api y /api/*  -> backend-1 / backend-2 (round robin, como el grupo de destinos "api")
+#                 resto          -> frontend
+#   frontend -> api-lb (MISMO Caddyfile que en la EC2) -> backend-1 / backend-2
+#   backends -> postgres (contenedor nuevo, con TLS) y -> BDHIS_PRUEBA del SQL Server local
+#               (host.docker.internal:1433) con el login de solo lectura sicna_his_ro.
+#
+# APP_ENV=production igual que en AWS (cookies Secure/__Host-, HSTS, MFA obligatorio, sin /docs).
+name: sicna-sim
+
+x-backend-env: &backend-env
+  APP_ENV: production
+  WEB_CONCURRENCY: "1"
+  DB_POOL_MAX_SIZE: "10"
+  DB_HOST: postgres
+  DB_PORT: "5432"
+  DB_NAME: sicna
+  DB_USER: sicna_app
+  DB_SSLMODE: require
+  MSSQL_HOST: host.docker.internal
+  MSSQL_PORT: "1433"
+  MSSQL_DB: BDHIS_PRUEBA
+  MSSQL_USER: sicna_his_ro
+  MSSQL_ENCRYPTION: require
+  HIS_NETWORKS: HUAMANGA
+  UPLOAD_DIR: /app/uploads
+  # Subred de la red de Docker (api-lb y borde). Sin CloudFront: CLIENT_IP_HEADER vacio.
+  TRUSTED_PROXIES: 127.0.0.1,::1,172.29.0.0/24
+  CLIENT_IP_HEADER: ""
+  PUBLIC_REGISTRATION: "false"
+
+x-backend: &backend
+  build:
+    context: ../../..
+  image: sicna-back:sim
+  restart: unless-stopped
+  env_file: [.secretos/back.env]
+  volumes:
+    - evidencias:/app/uploads
+  read_only: true
+  tmpfs:
+    - /tmp:size=16m,mode=1777
+  security_opt: [no-new-privileges:true]
+  cap_drop: [ALL]
+  mem_limit: 320m
+  extra_hosts: ["host.docker.internal:host-gateway"]
+  depends_on:
+    postgres: { condition: service_healthy }
+  networks: [sicna]
+
+services:
+  postgres:
+    image: postgres:18.1-trixie@sha256:1090bc3a8ccfb0b55f78a494d76f8d603434f7e4553543d6e807bc7bd6bbd17f
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: sicna
+      # Dueno del esquema, como el usuario maestro de la RDS (DB_ADMIN_USER).
+      POSTGRES_USER: sicna_owner
+    env_file: [.secretos/postgres.env]
+    # TLS con el certificado snakeoil de la imagen: DB_SSLMODE=require como contra la RDS.
+    command:
+      - postgres
+      - -c
+      - ssl=on
+      - -c
+      - ssl_cert_file=/etc/ssl/certs/ssl-cert-snakeoil.pem
+      - -c
+      - ssl_key_file=/etc/ssl/private/ssl-cert-snakeoil.key
+    volumes:
+      - pgdata:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U sicna_owner -d sicna"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    networks: [sicna]
+
+  backend-1:
+    <<: *backend
+    environment:
+      <<: *backend-env
+      INSTANCE_ID: backend-1
+
+  backend-2:
+    <<: *backend
+    environment:
+      <<: *backend-env
+      INSTANCE_ID: backend-2
+
+  api-lb:
+    image: caddy:2.10.2-alpine@sha256:4c6e91c6ed0e2fa03efd5b44747b625fec79bc9cd06ac5235a779726618e530d
+    restart: unless-stopped
+    volumes:
+      - ../compose/Caddyfile.api-lb:/etc/caddy/Caddyfile:ro
+    read_only: true
+    tmpfs: [/data, /config]
+    security_opt: [no-new-privileges:true]
+    cap_drop: [ALL]
+    # El binario de caddy trae la capacidad de archivo cap_net_bind_service: sin ella no arranca con cap_drop ALL.
+    cap_add: [NET_BIND_SERVICE]
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/api"]
+      interval: 10s
+      timeout: 4s
+      retries: 6
+      start_period: 15s
+    depends_on: [backend-1, backend-2]
+    networks:
+      sicna:
+        ipv4_address: 172.29.0.10
+
+  frontend:
+    build:
+      context: ../../../../srs-front
+    image: sicna-front:sim
+    restart: unless-stopped
+    environment:
+      NODE_ENV: production
+      API_BACKEND_URL: http://api-lb:8080
+      PUBLIC_REGISTRATION: "false"
+      CLIENT_IP_HEADER: ""
+    security_opt: [no-new-privileges:true]
+    cap_drop: [ALL]
+    mem_limit: 384m
+    depends_on:
+      api-lb: { condition: service_healthy }
+    networks: [sicna]
+
+  borde:
+    image: caddy:2.10.2-alpine@sha256:4c6e91c6ed0e2fa03efd5b44747b625fec79bc9cd06ac5235a779726618e530d
+    restart: unless-stopped
+    volumes:
+      - ./Caddyfile.borde:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+    tmpfs: [/config]
+    security_opt: [no-new-privileges:true]
+    cap_drop: [ALL]
+    cap_add: [NET_BIND_SERVICE]
+    ports:
+      - "127.0.0.1:${SIM_PUERTO_HTTPS:-8443}:8443"
+      - "127.0.0.1:${SIM_PUERTO_HTTP:-8088}:8088"
+    depends_on: [frontend, backend-1, backend-2]
+    networks: [sicna]
+
+networks:
+  sicna:
+    ipam:
+      config:
+        - subnet: 172.29.0.0/24
+          ip_range: 172.29.0.128/25
+
+volumes:
+  evidencias:
+  pgdata:
+  caddy-data:

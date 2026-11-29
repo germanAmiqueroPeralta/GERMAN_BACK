@@ -1,0 +1,6 @@
+# Archivos que se ejecutan en Linux (EC2 / contenedores): siempre con LF.
+*.sh text eol=lf
+*.py text eol=lf
+*.yml text eol=lf
+*.yaml text eol=lf
+Caddyfile* text eol=lf

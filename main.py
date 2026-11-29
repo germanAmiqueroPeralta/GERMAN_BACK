@@ -16,6 +16,7 @@ from src.core.db import audit_chain
 from src.core.db.connection import close_pool, get_connection
 from src.core.db.leader import run_as_leader
 from src.core.http.exception_handlers import register_exception_handlers
+from src.core.http.instance_header import InstanceHeaderMiddleware
 from src.core.logger.logger import logger
 from src.core.storage.file_storage import secure_existing_files
 from src.modules.audit_log.handlers.audit_log_verify_handler import verify_and_alert
@@ -63,6 +64,8 @@ app = FastAPI(
 register_exception_handlers(app)
 app.add_middleware(AuthMiddleware)
 app.add_middleware(SecurityHeadersMiddleware)
+# La mas externa: X-Instance tambien en los 401 de AuthMiddleware (ver src/core/http/instance_header.py).
+app.add_middleware(InstanceHeaderMiddleware)
 app.include_router(api_router, prefix="/api")
 
 
