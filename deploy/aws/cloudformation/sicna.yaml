@@ -1,0 +1,848 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  SICNA - despliegue economico de demostracion (us-east-1): VPC sin NAT, 1 EC2 t3.micro con Docker
+  Compose (frontend + backend-1 + backend-2 + balanceador interno), ALB restringido a CloudFront,
+  CloudFront con HTTPS *.cloudfront.net, RDS PostgreSQL y RDS SQL Server Express (HIS de prueba,
+  solo lectura para la app). Los secretos viven en SSM Parameter Store (SecureString) y los crea
+  scripts/desplegar.ps1 antes de esta pila; ningun parametro ni salida contiene secretos.
+
+Metadata:
+  AWS::CloudFormation::Interface:
+    ParameterGroups:
+      - Label: { default: General }
+        Parameters: [NombreProyecto, PrefijoSsm, CidrVpc]
+      - Label: { default: Computo e imagenes }
+        Parameters: [TipoInstancia, AmiId, ImagenBackend, ImagenFrontend, VersionCompose]
+      - Label: { default: Bases de datos }
+        Parameters: [ClaseRdsPostgres, VersionPostgres, ClaseRdsSqlServer, VersionSqlServer, VersionMayorSqlServer, CifrarSqlServer]
+      - Label: { default: Borde (CloudFront y ALB) }
+        Parameters: [ListaPrefijosCloudFront, SecretoOrigen]
+
+Parameters:
+  NombreProyecto:
+    Type: String
+    Default: sicna
+    AllowedPattern: "^[a-z][a-z0-9-]{1,20}$"
+    Description: Prefijo de nombres y etiqueta Proyecto.
+  PrefijoSsm:
+    Type: String
+    Default: /sicna
+    AllowedPattern: "^/[a-zA-Z0-9_.-]+$"
+    Description: Ruta base de los parametros de SSM (sin barra final).
+  CidrVpc:
+    Type: String
+    Default: 10.20.0.0/16
+    AllowedPattern: "^10\\.[0-9]{1,3}\\.0\\.0/16$"
+    Description: Rango /16 de la VPC (se parte en 4 subredes /24).
+  TipoInstancia:
+    Type: String
+    Default: t3.micro
+    AllowedValues: [t3.micro, t3.small]
+  AmiId:
+    Type: AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>
+    Default: /aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64
+    Description: Amazon Linux 2023 x86_64 (amd64) mas reciente.
+  ImagenBackend:
+    Type: String
+    AllowedPattern: "^[0-9]{12}\\.dkr\\.ecr\\.[a-z0-9-]+\\.amazonaws\\.com/[a-z0-9._/-]+:[A-Za-z0-9._-]+$"
+    Description: URI de ECR con tag de srs-back (lo calcula desplegar.ps1).
+  ImagenFrontend:
+    Type: String
+    AllowedPattern: "^[0-9]{12}\\.dkr\\.ecr\\.[a-z0-9-]+\\.amazonaws\\.com/[a-z0-9._/-]+:[A-Za-z0-9._-]+$"
+    Description: URI de ECR con tag de srs-front (lo calcula desplegar.ps1).
+  VersionCompose:
+    Type: String
+    Default: v5.1.4
+    AllowedPattern: "^v[0-9]+\\.[0-9]+\\.[0-9]+$"
+    Description: Version del plugin docker compose que instala la EC2 (GitHub releases, verificada con su .sha256).
+  ClaseRdsPostgres:
+    Type: String
+    Default: db.t4g.micro
+    AllowedValues: [db.t4g.micro, db.t3.micro, db.t4g.small]
+  VersionPostgres:
+    Type: String
+    Default: "18"
+    AllowedPattern: "^1[5-9](\\.[0-9]+)?$"
+    Description: Version de PostgreSQL (solo la mayor = la menor por defecto de RDS).
+  ClaseRdsSqlServer:
+    Type: String
+    Default: db.t3.micro
+    AllowedValues: [db.t3.micro, db.t3.small]
+    Description: SQL Server Express admite db.t3.micro a db.t3.xlarge (no hay clases t4g).
+  VersionSqlServer:
+    Type: String
+    Default: 17.00.5035.5.v1
+    AllowedPattern: "^1[5-7]\\.00\\.[0-9.]+\\.v[0-9]+$"
+    Description: >-
+      Version completa de sqlserver-ex. Debe ser >= a la del SQL Server local que genera el .bak
+      (BDHIS_PRUEBA local es SQL Server 2025 = 17.00). desplegar.ps1 la consulta en RDS.
+  VersionMayorSqlServer:
+    Type: String
+    Default: "17.00"
+    AllowedValues: ["15.00", "16.00", "17.00"]
+    Description: Version mayor (para el grupo de opciones); debe coincidir con VersionSqlServer.
+  CifrarSqlServer:
+    Type: String
+    Default: "true"
+    AllowedValues: ["true", "false"]
+    Description: Cifrado en reposo de la RDS SQL Server (poner false solo si RDS lo rechaza para la clase elegida).
+  ListaPrefijosCloudFront:
+    Type: String
+    Default: pl-3b927c52
+    AllowedPattern: "^pl-[0-9a-f]+$"
+    Description: Id de la lista de prefijos administrada com.amazonaws.global.cloudfront.origin-facing (desplegar.ps1 la consulta).
+  SecretoOrigen:
+    Type: String
+    NoEcho: true
+    MinLength: 32
+    AllowedPattern: "^[A-Za-z0-9_-]+$"
+    Description: Valor de la cabecera X-Origin-Verify que CloudFront envia al ALB (lo genera desplegar.ps1 y lo guarda en SSM).
+
+Conditions:
+  CifrarSqlServerCond: !Equals [!Ref CifrarSqlServer, "true"]
+
+Resources:
+  # ---------------------------------------------------------------- Red (sin NAT Gateway)
+  Vpc:
+    Type: AWS::EC2::VPC
+    Properties:
+      CidrBlock: !Ref CidrVpc
+      EnableDnsHostnames: true
+      EnableDnsSupport: true
+      Tags:
+        - { Key: Name, Value: !Sub "${NombreProyecto}-vpc" }
+        - { Key: Proyecto, Value: !Ref NombreProyecto }
+
+  InternetGateway:
+    Type: AWS::EC2::InternetGateway
+    Properties:
+      Tags:
+        - { Key: Name, Value: !Sub "${NombreProyecto}-igw" }
+        - { Key: Proyecto, Value: !Ref NombreProyecto }
+
+  VpcGatewayAttachment:
+    Type: AWS::EC2::VPCGatewayAttachment
+    Properties:
+      VpcId: !Ref Vpc
+      InternetGatewayId: !Ref InternetGateway
+
+  SubredPublicaA:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref Vpc
+      AvailabilityZone: !Select [0, !GetAZs ""]
+      CidrBlock: !Select [0, !Cidr [!Ref CidrVpc, 4, 8]]
+      MapPublicIpOnLaunch: false
+      Tags:
+        - { Key: Name, Value: !Sub "${NombreProyecto}-publica-a" }
+        - { Key: Proyecto, Value: !Ref NombreProyecto }
+
+  SubredPublicaB:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref Vpc
+      AvailabilityZone: !Select [1, !GetAZs ""]
+      CidrBlock: !Select [1, !Cidr [!Ref CidrVpc, 4, 8]]
+      MapPublicIpOnLaunch: false
+      Tags:
+        - { Key: Name, Value: !Sub "${NombreProyecto}-publica-b" }
+        - { Key: Proyecto, Value: !Ref NombreProyecto }
+
+  SubredPrivadaA:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref Vpc
+      AvailabilityZone: !Select [0, !GetAZs ""]
+      CidrBlock: !Select [2, !Cidr [!Ref CidrVpc, 4, 8]]
+      Tags:
+        - { Key: Name, Value: !Sub "${NombreProyecto}-privada-a" }
+        - { Key: Proyecto, Value: !Ref NombreProyecto }
+
+  SubredPrivadaB:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref Vpc
+      AvailabilityZone: !Select [1, !GetAZs ""]
+      CidrBlock: !Select [3, !Cidr [!Ref CidrVpc, 4, 8]]
+      Tags:
+        - { Key: Name, Value: !Sub "${NombreProyecto}-privada-b" }
+        - { Key: Proyecto, Value: !Ref NombreProyecto }
+
+  TablaRutasPublica:
+    Type: AWS::EC2::RouteTable
+    Properties:
+      VpcId: !Ref Vpc
+      Tags:
+        - { Key: Name, Value: !Sub "${NombreProyecto}-rutas-publicas" }
+        - { Key: Proyecto, Value: !Ref NombreProyecto }
+
+  RutaInternet:
+    Type: AWS::EC2::Route
+    DependsOn: VpcGatewayAttachment
+    Properties:
+      RouteTableId: !Ref TablaRutasPublica
+      DestinationCidrBlock: 0.0.0.0/0
+      GatewayId: !Ref InternetGateway
+
+  AsocPublicaA:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref SubredPublicaA
+      RouteTableId: !Ref TablaRutasPublica
+
+  AsocPublicaB:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref SubredPublicaB
+      RouteTableId: !Ref TablaRutasPublica
+
+  # Las subredes privadas usan la tabla principal de la VPC (solo ruta local): las RDS no necesitan salida.
+
+  # ---------------------------------------------------------------- Grupos de seguridad
+  SgAlb:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: ALB - solo HTTP desde los servidores de origen de CloudFront
+      VpcId: !Ref Vpc
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 80
+          ToPort: 80
+          SourcePrefixListId: !Ref ListaPrefijosCloudFront
+          Description: CloudFront origin-facing
+      Tags:
+        - { Key: Name, Value: !Sub "${NombreProyecto}-sg-alb" }
+        - { Key: Proyecto, Value: !Ref NombreProyecto }
+
+  SgEc2:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: EC2 - frontend y backends solo desde el ALB (sin SSH, se administra con SSM)
+      VpcId: !Ref Vpc
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 3000
+          ToPort: 3000
+          SourceSecurityGroupId: !Ref SgAlb
+          Description: frontend desde el ALB
+        - IpProtocol: tcp
+          FromPort: 8001
+          ToPort: 8002
+          SourceSecurityGroupId: !Ref SgAlb
+          Description: backend-1 y backend-2 desde el ALB
+      Tags:
+        - { Key: Name, Value: !Sub "${NombreProyecto}-sg-ec2" }
+        - { Key: Proyecto, Value: !Ref NombreProyecto }
+
+  SgPostgres:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: RDS PostgreSQL - solo desde la EC2
+      VpcId: !Ref Vpc
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 5432
+          ToPort: 5432
+          SourceSecurityGroupId: !Ref SgEc2
+          Description: PostgreSQL desde la EC2
+      Tags:
+        - { Key: Name, Value: !Sub "${NombreProyecto}-sg-postgres" }
+        - { Key: Proyecto, Value: !Ref NombreProyecto }
+
+  SgSqlServer:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: RDS SQL Server (HIS de prueba) - solo desde la EC2
+      VpcId: !Ref Vpc
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 1433
+          ToPort: 1433
+          SourceSecurityGroupId: !Ref SgEc2
+          Description: SQL Server desde la EC2
+      Tags:
+        - { Key: Name, Value: !Sub "${NombreProyecto}-sg-sqlserver" }
+        - { Key: Proyecto, Value: !Ref NombreProyecto }
+
+  # ---------------------------------------------------------------- S3 (respaldos .bak y archivos de despliegue)
+  BucketRespaldos:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Delete
+    UpdateReplacePolicy: Delete
+    Properties:
+      BucketName: !Sub "${NombreProyecto}-respaldos-${AWS::AccountId}"
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault: { SSEAlgorithm: AES256 }
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      OwnershipControls:
+        Rules:
+          - ObjectOwnership: BucketOwnerEnforced
+      LifecycleConfiguration:
+        Rules:
+          - Id: borrar-bak-antiguos
+            Status: Enabled
+            Prefix: his/
+            ExpirationInDays: 30
+          - Id: abortar-multipart
+            Status: Enabled
+            AbortIncompleteMultipartUpload: { DaysAfterInitiation: 1 }
+      Tags:
+        - { Key: Proyecto, Value: !Ref NombreProyecto }
+
+  PoliticaBucketRespaldos:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref BucketRespaldos
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: SoloTls
+            Effect: Deny
+            Principal: "*"
+            Action: "s3:*"
+            Resource:
+              - !GetAtt BucketRespaldos.Arn
+              - !Sub "${BucketRespaldos.Arn}/*"
+            Condition:
+              Bool: { "aws:SecureTransport": "false" }
+
+  # ---------------------------------------------------------------- ECR
+  RepoBackend:
+    Type: AWS::ECR::Repository
+    Properties:
+      RepositoryName: !Sub "${NombreProyecto}-back"
+      EmptyOnDelete: true
+      ImageScanningConfiguration: { ScanOnPush: true }
+      ImageTagMutability: IMMUTABLE
+      LifecyclePolicy:
+        LifecyclePolicyText: >-
+          {"rules":[{"rulePriority":1,"description":"Conservar las 3 imagenes mas recientes",
+          "selection":{"tagStatus":"any","countType":"imageCountMoreThan","countNumber":3},
+          "action":{"type":"expire"}}]}
+      Tags:
+        - { Key: Proyecto, Value: !Ref NombreProyecto }
+
+  RepoFrontend:
+    Type: AWS::ECR::Repository
+    Properties:
+      RepositoryName: !Sub "${NombreProyecto}-front"
+      EmptyOnDelete: true
+      ImageScanningConfiguration: { ScanOnPush: true }
+      ImageTagMutability: IMMUTABLE
+      LifecyclePolicy:
+        LifecyclePolicyText: >-
+          {"rules":[{"rulePriority":1,"description":"Conservar las 3 imagenes mas recientes",
+          "selection":{"tagStatus":"any","countType":"imageCountMoreThan","countNumber":3},
+          "action":{"type":"expire"}}]}
+      Tags:
+        - { Key: Proyecto, Value: !Ref NombreProyecto }
+
+  # ---------------------------------------------------------------- RDS PostgreSQL (datos de SICNA)
+  GrupoSubredesRds:
+    Type: AWS::RDS::DBSubnetGroup
+    Properties:
+      DBSubnetGroupDescription: Subredes privadas de SICNA (2 AZ)
+      SubnetIds: [!Ref SubredPrivadaA, !Ref SubredPrivadaB]
+      Tags:
+        - { Key: Proyecto, Value: !Ref NombreProyecto }
+
+  RdsPostgres:
+    Type: AWS::RDS::DBInstance
+    DeletionPolicy: Delete
+    UpdateReplacePolicy: Delete
+    Properties:
+      DBInstanceIdentifier: !Sub "${NombreProyecto}-pg"
+      Engine: postgres
+      EngineVersion: !Ref VersionPostgres
+      DBInstanceClass: !Ref ClaseRdsPostgres
+      AllocatedStorage: "20"
+      StorageType: gp3
+      StorageEncrypted: true
+      DBName: sicna
+      # Dueno del esquema (DB_ADMIN_USER): migraciones y creacion del rol sicna_app. La app usa sicna_app.
+      MasterUsername: sicna_owner
+      MasterUserPassword: !Sub "{{resolve:ssm-secure:${PrefijoSsm}/db/admin-password}}"
+      DBSubnetGroupName: !Ref GrupoSubredesRds
+      VPCSecurityGroups: [!Ref SgPostgres]
+      PubliclyAccessible: false
+      MultiAZ: false
+      BackupRetentionPeriod: 1
+      DeleteAutomatedBackups: true
+      DeletionProtection: false
+      AutoMinorVersionUpgrade: true
+      CopyTagsToSnapshot: true
+      EnablePerformanceInsights: false
+      Tags:
+        - { Key: Proyecto, Value: !Ref NombreProyecto }
+
+  # ---------------------------------------------------------------- RDS SQL Server Express (HIS de prueba)
+  RolRestauracionSqlServer:
+    Type: AWS::IAM::Role
+    Properties:
+      Description: Permite a RDS SQL Server leer el .bak de BDHIS_PRUEBA del bucket de respaldos
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { Service: rds.amazonaws.com }
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals: { "aws:SourceAccount": !Ref "AWS::AccountId" }
+      Policies:
+        - PolicyName: leer-bak-his
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: [s3:ListBucket, s3:GetBucketLocation]
+                Resource: !GetAtt BucketRespaldos.Arn
+              - Effect: Allow
+                Action:
+                  - s3:GetObject
+                  - s3:GetObjectAttributes
+                  - s3:PutObject
+                  - s3:ListMultipartUploadParts
+                  - s3:AbortMultipartUpload
+                Resource: !Sub "${BucketRespaldos.Arn}/his/*"
+      Tags:
+        - { Key: Proyecto, Value: !Ref NombreProyecto }
+
+  GrupoOpcionesSqlServer:
+    Type: AWS::RDS::OptionGroup
+    Properties:
+      EngineName: sqlserver-ex
+      MajorEngineVersion: !Ref VersionMayorSqlServer
+      OptionGroupDescription: SICNA - restauracion nativa desde S3 (SQLSERVER_BACKUP_RESTORE)
+      OptionConfigurations:
+        - OptionName: SQLSERVER_BACKUP_RESTORE
+          OptionSettings:
+            - Name: IAM_ROLE_ARN
+              Value: !GetAtt RolRestauracionSqlServer.Arn
+      Tags:
+        - { Key: Proyecto, Value: !Ref NombreProyecto }
+
+  RdsSqlServer:
+    Type: AWS::RDS::DBInstance
+    DeletionPolicy: Delete
+    UpdateReplacePolicy: Delete
+    Properties:
+      DBInstanceIdentifier: !Sub "${NombreProyecto}-his"
+      Engine: sqlserver-ex
+      EngineVersion: !Ref VersionSqlServer
+      LicenseModel: license-included
+      DBInstanceClass: !Ref ClaseRdsSqlServer
+      AllocatedStorage: "20"
+      StorageType: gp3
+      StorageEncrypted: !If [CifrarSqlServerCond, true, false]
+      # Usuario maestro: SOLO para restaurar BDHIS_PRUEBA y crear el login de solo lectura (Principio I).
+      MasterUsername: sicna_admin
+      MasterUserPassword: !Sub "{{resolve:ssm-secure:${PrefijoSsm}/mssql/admin-password}}"
+      OptionGroupName: !Ref GrupoOpcionesSqlServer
+      DBSubnetGroupName: !Ref GrupoSubredesRds
+      VPCSecurityGroups: [!Ref SgSqlServer]
+      PubliclyAccessible: false
+      MultiAZ: false
+      BackupRetentionPeriod: 1
+      DeleteAutomatedBackups: true
+      DeletionProtection: false
+      AutoMinorVersionUpgrade: true
+      CopyTagsToSnapshot: true
+      EnablePerformanceInsights: false
+      Tags:
+        - { Key: Proyecto, Value: !Ref NombreProyecto }
+
+  # ---------------------------------------------------------------- Configuracion no secreta para la EC2
+  ParamDbHost:
+    Type: AWS::SSM::Parameter
+    Properties:
+      Name: !Sub "${PrefijoSsm}/config/db-host"
+      Type: String
+      Value: !GetAtt RdsPostgres.Endpoint.Address
+      Description: DB_HOST (endpoint de la RDS PostgreSQL)
+
+  ParamMssqlHost:
+    Type: AWS::SSM::Parameter
+    Properties:
+      Name: !Sub "${PrefijoSsm}/config/mssql-host"
+      Type: String
+      Value: !GetAtt RdsSqlServer.Endpoint.Address
+      Description: MSSQL_HOST (endpoint de la RDS SQL Server)
+
+  ParamVpcCidr:
+    Type: AWS::SSM::Parameter
+    Properties:
+      Name: !Sub "${PrefijoSsm}/config/vpc-cidr"
+      Type: String
+      Value: !Ref CidrVpc
+      Description: Rango de la VPC (el ALB); va en TRUSTED_PROXIES del backend
+
+  ParamImagenBackend:
+    Type: AWS::SSM::Parameter
+    Properties:
+      Name: !Sub "${PrefijoSsm}/config/imagen-backend"
+      Type: String
+      Value: !Ref ImagenBackend
+      Description: Imagen de srs-back que corre la EC2
+
+  ParamImagenFrontend:
+    Type: AWS::SSM::Parameter
+    Properties:
+      Name: !Sub "${PrefijoSsm}/config/imagen-frontend"
+      Type: String
+      Value: !Ref ImagenFrontend
+      Description: Imagen de srs-front que corre la EC2
+
+  # ---------------------------------------------------------------- EC2 (Docker Compose)
+  RolEc2:
+    Type: AWS::IAM::Role
+    Properties:
+      Description: EC2 de SICNA - SSM (sin SSH), lectura de ECR, parametros /sicna/* y archivos de despliegue
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { Service: ec2.amazonaws.com }
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - !Sub "arn:${AWS::Partition}:iam::aws:policy/AmazonSSMManagedInstanceCore"
+        - !Sub "arn:${AWS::Partition}:iam::aws:policy/AmazonEC2ContainerRegistryReadOnly"
+      Policies:
+        - PolicyName: sicna-parametros-y-despliegue
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: LeerParametros
+                Effect: Allow
+                Action: [ssm:GetParameter, ssm:GetParameters, ssm:GetParametersByPath]
+                Resource:
+                  - !Sub "arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter${PrefijoSsm}"
+                  - !Sub "arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter${PrefijoSsm}/*"
+              - Sid: GuardarCredencialesIniciales
+                Effect: Allow
+                Action: [ssm:PutParameter]
+                Resource: !Sub "arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter${PrefijoSsm}/usuarios/*"
+              - Sid: LeerArchivosDespliegue
+                Effect: Allow
+                Action: [s3:GetObject]
+                Resource: !Sub "${BucketRespaldos.Arn}/deploy/*"
+              - Sid: ListarArchivosDespliegue
+                Effect: Allow
+                Action: [s3:ListBucket]
+                Resource: !GetAtt BucketRespaldos.Arn
+                Condition:
+                  StringLike: { "s3:prefix": ["deploy/*", "deploy/"] }
+      Tags:
+        - { Key: Proyecto, Value: !Ref NombreProyecto }
+
+  PerfilEc2:
+    Type: AWS::IAM::InstanceProfile
+    Properties:
+      Roles: [!Ref RolEc2]
+
+  PlantillaEc2:
+    Type: AWS::EC2::LaunchTemplate
+    Properties:
+      LaunchTemplateData:
+        MetadataOptions:
+          HttpTokens: required
+          # 1 salto: los contenedores no alcanzan IMDS (no pueden tomar las credenciales del rol).
+          HttpPutResponseHopLimit: 1
+          HttpEndpoint: enabled
+        CreditSpecification:
+          # standard: sin cargos por creditos de CPU (la instancia se ralentiza en vez de cobrar).
+          CpuCredits: standard
+        BlockDeviceMappings:
+          - DeviceName: /dev/xvda
+            Ebs:
+              VolumeSize: 20
+              VolumeType: gp3
+              Encrypted: true
+              DeleteOnTermination: true
+        UserData:
+          Fn::Base64: !Sub |
+            #!/bin/bash
+            # Idempotente: puede volver a correr sin danar nada.
+            set -euo pipefail
+            exec > >(tee -a /var/log/sicna-userdata.log) 2>&1
+            echo "== SICNA user-data $(date -u +%FT%TZ)"
+
+            cat > /etc/sicna.conf <<'CONF'
+            REGION=${AWS::Region}
+            BUCKET=${BucketRespaldos}
+            PREFIJO_SSM=${PrefijoSsm}
+            REGISTRO=${AWS::AccountId}.dkr.ecr.${AWS::Region}.amazonaws.com
+            PG_ADMIN_USER=sicna_owner
+            MSSQL_ADMIN_USER=sicna_admin
+            CONF
+            chmod 644 /etc/sicna.conf
+
+            # 2 GB de swap (t3.micro tiene 1 GB de RAM)
+            if [ ! -f /swapfile ]; then
+              dd if=/dev/zero of=/swapfile bs=1M count=2048 status=none
+              chmod 600 /swapfile
+              mkswap /swapfile
+            fi
+            swapon --show=NAME --noheadings | grep -q '^/swapfile$' || swapon /swapfile
+            grep -q '^/swapfile ' /etc/fstab || echo '/swapfile none swap sw 0 0' >> /etc/fstab
+            sysctl -q -w vm.swappiness=20
+            echo 'vm.swappiness=20' > /etc/sysctl.d/90-sicna.conf
+
+            # Docker + rotacion de logs
+            if ! command -v docker >/dev/null; then dnf install -y -q docker; fi
+            mkdir -p /etc/docker
+            cat > /etc/docker/daemon.json <<'JSON'
+            {"log-driver":"json-file","log-opts":{"max-size":"10m","max-file":"3"},"live-restore":true}
+            JSON
+            systemctl enable docker
+            systemctl restart docker
+
+            # Plugin docker compose (version fija, verificada con el .sha256 publicado)
+            PLUGIN_DIR=/usr/local/lib/docker/cli-plugins
+            if ! docker compose version 2>/dev/null | grep -q "${VersionCompose}"; then
+              mkdir -p "$PLUGIN_DIR"
+              BASE=https://github.com/docker/compose/releases/download/${VersionCompose}
+              curl -fsSL --retry 5 -o /tmp/docker-compose "$BASE/docker-compose-linux-x86_64"
+              curl -fsSL --retry 5 -o /tmp/docker-compose.sha256 "$BASE/docker-compose-linux-x86_64.sha256"
+              ESPERADO=$(awk '{print $1}' /tmp/docker-compose.sha256)
+              echo "$ESPERADO  /tmp/docker-compose" | sha256sum -c -
+              install -m 755 /tmp/docker-compose "$PLUGIN_DIR/docker-compose"
+              rm -f /tmp/docker-compose /tmp/docker-compose.sha256
+            fi
+            docker compose version
+
+            install -d -m 755 /opt/sicna /opt/sicna/app
+            install -d -m 700 /opt/sicna/env
+            # Si desplegar.ps1 ya subio los archivos, se arranca; si no, desplegar.ps1 lo hara por SSM.
+            if aws s3 sync "s3://${BucketRespaldos}/deploy/" /opt/sicna/app/ --region ${AWS::Region} --only-show-errors \
+               && [ -f /opt/sicna/app/bin/sicna.sh ]; then
+              bash /opt/sicna/app/bin/sicna.sh arrancar || echo "Aun no se pudo arrancar (imagenes o parametros pendientes)"
+            fi
+            echo "== SICNA user-data terminado"
+      TagSpecifications:
+        - ResourceType: launch-template
+          Tags:
+            - { Key: Proyecto, Value: !Ref NombreProyecto }
+
+  InstanciaEc2:
+    Type: AWS::EC2::Instance
+    Properties:
+      ImageId: !Ref AmiId
+      InstanceType: !Ref TipoInstancia
+      IamInstanceProfile: !Ref PerfilEc2
+      LaunchTemplate:
+        LaunchTemplateId: !Ref PlantillaEc2
+        Version: !GetAtt PlantillaEc2.LatestVersionNumber
+      NetworkInterfaces:
+        - DeviceIndex: "0"
+          SubnetId: !Ref SubredPublicaA
+          AssociatePublicIpAddress: true
+          GroupSet: [!Ref SgEc2]
+      Tags:
+        - { Key: Name, Value: !Sub "${NombreProyecto}-app" }
+        - { Key: Proyecto, Value: !Ref NombreProyecto }
+    DependsOn: [RutaInternet, ParamDbHost, ParamMssqlHost, ParamVpcCidr, ParamImagenBackend, ParamImagenFrontend]
+
+  # ---------------------------------------------------------------- ALB
+  Alb:
+    Type: AWS::ElasticLoadBalancingV2::LoadBalancer
+    Properties:
+      Name: !Sub "${NombreProyecto}-alb"
+      Scheme: internet-facing
+      Type: application
+      IpAddressType: ipv4
+      Subnets: [!Ref SubredPublicaA, !Ref SubredPublicaB]
+      SecurityGroups: [!Ref SgAlb]
+      LoadBalancerAttributes:
+        - { Key: idle_timeout.timeout_seconds, Value: "120" }
+        - { Key: routing.http.drop_invalid_header_fields.enabled, Value: "true" }
+        # preserve: el ALB no agrega la IP de CloudFront a X-Forwarded-For (la ultima entrada sigue siendo
+        # la IP del navegador que agrego CloudFront). La fuente principal de la IP real es
+        # CloudFront-Viewer-Address (CLIENT_IP_HEADER); X-Forwarded-For queda como respaldo coherente.
+        - { Key: routing.http.xff_header_processing.mode, Value: preserve }
+        - { Key: deletion_protection.enabled, Value: "false" }
+      Tags:
+        - { Key: Proyecto, Value: !Ref NombreProyecto }
+    DependsOn: VpcGatewayAttachment
+
+  GrupoDestinosFrontend:
+    Type: AWS::ElasticLoadBalancingV2::TargetGroup
+    Properties:
+      Name: !Sub "${NombreProyecto}-tg-front"
+      VpcId: !Ref Vpc
+      TargetType: instance
+      Protocol: HTTP
+      Port: 3000
+      HealthCheckPath: /
+      HealthCheckIntervalSeconds: 15
+      HealthCheckTimeoutSeconds: 5
+      HealthyThresholdCount: 2
+      UnhealthyThresholdCount: 3
+      Matcher: { HttpCode: "200-399" }
+      TargetGroupAttributes:
+        - { Key: deregistration_delay.timeout_seconds, Value: "30" }
+      Targets:
+        - { Id: !Ref InstanciaEc2, Port: 3000 }
+      Tags:
+        - { Key: Proyecto, Value: !Ref NombreProyecto }
+
+  GrupoDestinosApi:
+    Type: AWS::ElasticLoadBalancingV2::TargetGroup
+    Properties:
+      Name: !Sub "${NombreProyecto}-tg-api"
+      VpcId: !Ref Vpc
+      TargetType: instance
+      Protocol: HTTP
+      Port: 8001
+      HealthCheckPath: /api
+      HealthCheckIntervalSeconds: 15
+      HealthCheckTimeoutSeconds: 5
+      HealthyThresholdCount: 2
+      UnhealthyThresholdCount: 3
+      Matcher: { HttpCode: "200" }
+      TargetGroupAttributes:
+        - { Key: deregistration_delay.timeout_seconds, Value: "30" }
+        - { Key: load_balancing.algorithm.type, Value: round_robin }
+      Targets:
+        - { Id: !Ref InstanciaEc2, Port: 8001 }
+        - { Id: !Ref InstanciaEc2, Port: 8002 }
+      Tags:
+        - { Key: Proyecto, Value: !Ref NombreProyecto }
+
+  ListenerHttp:
+    Type: AWS::ElasticLoadBalancingV2::Listener
+    Properties:
+      LoadBalancerArn: !Ref Alb
+      Port: 80
+      Protocol: HTTP
+      DefaultActions:
+        - Type: fixed-response
+          FixedResponseConfig:
+            StatusCode: "403"
+            ContentType: text/plain
+            MessageBody: Acceso directo no permitido
+
+  ReglaApi:
+    Type: AWS::ElasticLoadBalancingV2::ListenerRule
+    Properties:
+      ListenerArn: !Ref ListenerHttp
+      Priority: 10
+      Conditions:
+        - Field: path-pattern
+          PathPatternConfig: { Values: ["/api", "/api/*"] }
+        - Field: http-header
+          HttpHeaderConfig:
+            HttpHeaderName: X-Origin-Verify
+            Values: [!Ref SecretoOrigen]
+      Actions:
+        - Type: forward
+          TargetGroupArn: !Ref GrupoDestinosApi
+
+  ReglaFrontend:
+    Type: AWS::ElasticLoadBalancingV2::ListenerRule
+    Properties:
+      ListenerArn: !Ref ListenerHttp
+      Priority: 20
+      Conditions:
+        - Field: http-header
+          HttpHeaderConfig:
+            HttpHeaderName: X-Origin-Verify
+            Values: [!Ref SecretoOrigen]
+      Actions:
+        - Type: forward
+          TargetGroupArn: !Ref GrupoDestinosFrontend
+
+  # ---------------------------------------------------------------- CloudFront (HTTPS *.cloudfront.net)
+  Distribucion:
+    Type: AWS::CloudFront::Distribution
+    Properties:
+      DistributionConfig:
+        Comment: !Sub "${NombreProyecto} - HTTPS delante del ALB"
+        Enabled: true
+        HttpVersion: http2and3
+        IPV6Enabled: true
+        PriceClass: PriceClass_100
+        ViewerCertificate:
+          CloudFrontDefaultCertificate: true
+        Origins:
+          - Id: alb
+            DomainName: !GetAtt Alb.DNSName
+            CustomOriginConfig:
+              # Sin dominio propio no hay certificado para el ALB: CloudFront -> ALB va por HTTP en la red
+              # de AWS; lo protege la lista de prefijos de CloudFront + la cabecera secreta X-Origin-Verify.
+              OriginProtocolPolicy: http-only
+              HTTPPort: 80
+              OriginReadTimeout: 60
+              OriginKeepaliveTimeout: 5
+            OriginCustomHeaders:
+              - HeaderName: X-Origin-Verify
+                HeaderValue: !Ref SecretoOrigen
+        DefaultCacheBehavior:
+          TargetOriginId: alb
+          ViewerProtocolPolicy: redirect-to-https
+          AllowedMethods: [GET, HEAD, OPTIONS, PUT, PATCH, POST, DELETE]
+          CachedMethods: [GET, HEAD]
+          Compress: true
+          # Managed-CachingDisabled
+          CachePolicyId: 4135ea2d-6df8-44a3-9df3-4b5a84be39ad
+          # Managed-AllViewerAndCloudFrontHeaders-2022-06: reenvia Host (= dominio de CloudFront), cookies,
+          # query, cabeceras del navegador y CloudFront-Viewer-Address (IP real del navegador, que CloudFront
+          # siempre sobrescribe; frontend y backend la leen con CLIENT_IP_HEADER).
+          # Next.js compara Origin con Host/X-Forwarded-Host en las server actions: asi coinciden.
+          OriginRequestPolicyId: 33f36d7e-f396-46d9-90e0-52428a34d9dc
+        CacheBehaviors:
+          - PathPattern: /_next/static/*
+            TargetOriginId: alb
+            ViewerProtocolPolicy: redirect-to-https
+            AllowedMethods: [GET, HEAD]
+            CachedMethods: [GET, HEAD]
+            Compress: true
+            # Managed-CachingOptimized (archivos con hash en el nombre, inmutables)
+            CachePolicyId: 658327ea-f89d-4fab-a63d-7e88639e58f6
+      Tags:
+        - { Key: Proyecto, Value: !Ref NombreProyecto }
+
+Outputs:
+  UrlPublica:
+    Description: URL publica de SICNA (HTTPS)
+    Value: !Sub "https://${Distribucion.DomainName}"
+  DistribucionCloudFront:
+    Description: Id de la distribucion de CloudFront
+    Value: !Ref Distribucion
+  DnsAlb:
+    Description: DNS del ALB (origen de CloudFront; directo responde 403)
+    Value: !GetAtt Alb.DNSName
+  GrupoDestinosApi:
+    Description: ARN del grupo de destinos de la API (backend-1 y backend-2)
+    Value: !Ref GrupoDestinosApi
+  GrupoDestinosFrontend:
+    Description: ARN del grupo de destinos del frontend
+    Value: !Ref GrupoDestinosFrontend
+  IdInstancia:
+    Description: Id de la EC2 (SSM Session Manager / Run Command)
+    Value: !Ref InstanciaEc2
+  EndpointPostgres:
+    Description: Endpoint de la RDS PostgreSQL (DB_HOST)
+    Value: !GetAtt RdsPostgres.Endpoint.Address
+  EndpointSqlServer:
+    Description: Endpoint de la RDS SQL Server (MSSQL_HOST)
+    Value: !GetAtt RdsSqlServer.Endpoint.Address
+  RepositorioEcrBackend:
+    Description: URI del repositorio ECR de srs-back
+    Value: !GetAtt RepoBackend.RepositoryUri
+  RepositorioEcrFrontend:
+    Description: URI del repositorio ECR de srs-front
+    Value: !GetAtt RepoFrontend.RepositoryUri
+  BucketRespaldos:
+    Description: Bucket S3 del .bak de BDHIS_PRUEBA (his/) y de los archivos de despliegue (deploy/)
+    Value: !Ref BucketRespaldos
+  IdRdsPostgres:
+    Description: Identificador de la RDS PostgreSQL
+    Value: !Ref RdsPostgres
+  IdRdsSqlServer:
+    Description: Identificador de la RDS SQL Server
+    Value: !Ref RdsSqlServer

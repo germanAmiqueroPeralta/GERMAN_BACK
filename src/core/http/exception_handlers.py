@@ -3,6 +3,7 @@ from fastapi.exceptions import RequestValidationError
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from .error import error
+from .instance_header import set_instance_header
 
 
 def register_exception_handlers(app: FastAPI) -> None:
@@ -23,4 +24,5 @@ def register_exception_handlers(app: FastAPI) -> None:
 
     @app.exception_handler(Exception)
     async def unhandled_exception_handler(request: Request, exc: Exception):
-        return error(500, "Error interno del servidor", exc)
+        # Este 500 lo devuelve ServerErrorMiddleware, por fuera de InstanceHeaderMiddleware.
+        return set_instance_header(error(500, "Error interno del servidor", exc))

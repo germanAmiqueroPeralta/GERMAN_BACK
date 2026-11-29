@@ -1,0 +1,128 @@
+# SICNA en la EC2 (Amazon Linux 2023, t3.micro). Lo arranca bin/sicna.sh, que antes escribe:
+#   /opt/sicna/env/back.env     (0600) secretos y endpoints leidos de SSM /sicna/*
+#   /opt/sicna/env/compose.env  (0600) IMAGEN_BACKEND / IMAGEN_FRONTEND
+#
+#   ALB :3000          -> frontend   (Next.js; sus server actions llaman a http://api-lb:8080)
+#   ALB :8001 / :8002  -> backend-1 / backend-2 (grupo de destinos "api", GET /api)
+#   frontend           -> api-lb (Caddy, round robin + health check) -> backend-1 / backend-2
+#
+# IP real del navegador (rate limit de login y auditoria):
+#   - ALB -> backend directo (/api/*): el peer es el ALB (dentro de VPC_CIDR, de confianza) y el backend
+#     lee CloudFront-Viewer-Address (CLIENT_IP_HEADER), que CloudFront siempre sobrescribe.
+#   - navegador -> frontend -> api-lb -> backend: el frontend toma la IP de CloudFront-Viewer-Address y la
+#     envia como X-Forwarded-For; api-lb la pasa sin cambios y el backend confia porque el peer (api-lb)
+#     esta en la subred de Docker 172.28.0.0/24.
+name: sicna
+
+x-backend-env: &backend-env
+  APP_ENV: production
+  WEB_CONCURRENCY: "1"
+  DB_POOL_MAX_SIZE: "10"
+  DB_PORT: "5432"
+  DB_NAME: sicna
+  DB_USER: sicna_app
+  DB_SSLMODE: require
+  MSSQL_PORT: "1433"
+  MSSQL_DB: BDHIS_PRUEBA
+  MSSQL_USER: sicna_his_ro
+  MSSQL_ENCRYPTION: require
+  HIS_NETWORKS: HUAMANGA
+  UPLOAD_DIR: /app/uploads
+  # VPC_CIDR (ALB) + subred de la red de Docker (api-lb). Admite IPs y rangos CIDR.
+  TRUSTED_PROXIES: 127.0.0.1,::1,${VPC_CIDR:?falta VPC_CIDR},172.28.0.0/24
+  CLIENT_IP_HEADER: cloudfront-viewer-address
+  PUBLIC_REGISTRATION: "false"
+  LOGIN_MAX_ATTEMPTS: "5"
+  LOGIN_LOCK_MINUTES: "15"
+  LOGIN_RATE_LIMIT: "10"
+
+x-backend: &backend
+  image: ${IMAGEN_BACKEND:?falta IMAGEN_BACKEND}
+  restart: unless-stopped
+  env_file:
+    - ${SICNA_ENV_DIR:-/opt/sicna/env}/back.env
+  volumes:
+    - evidencias:/app/uploads
+  read_only: true
+  tmpfs:
+    - /tmp:size=16m,mode=1777
+  security_opt: [no-new-privileges:true]
+  cap_drop: [ALL]
+  mem_limit: 320m
+  networks: [sicna]
+  logging:
+    driver: json-file
+    options: { max-size: 10m, max-file: "3" }
+
+services:
+  backend-1:
+    <<: *backend
+    environment:
+      <<: *backend-env
+      INSTANCE_ID: backend-1
+    ports: ["8001:8000"]
+
+  backend-2:
+    <<: *backend
+    environment:
+      <<: *backend-env
+      INSTANCE_ID: backend-2
+    ports: ["8002:8000"]
+
+  api-lb:
+    image: caddy:2.10.2-alpine@sha256:4c6e91c6ed0e2fa03efd5b44747b625fec79bc9cd06ac5235a779726618e530d
+    restart: unless-stopped
+    volumes:
+      - ./Caddyfile.api-lb:/etc/caddy/Caddyfile:ro
+    read_only: true
+    tmpfs: [/data, /config]
+    security_opt: [no-new-privileges:true]
+    cap_drop: [ALL]
+    # El binario de caddy trae la capacidad de archivo cap_net_bind_service: sin ella no arranca con cap_drop ALL.
+    cap_add: [NET_BIND_SERVICE]
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/api"]
+      interval: 10s
+      timeout: 4s
+      retries: 6
+      start_period: 15s
+    mem_limit: 64m
+    depends_on: [backend-1, backend-2]
+    networks:
+      sicna:
+        ipv4_address: 172.28.0.10
+    logging:
+      driver: json-file
+      options: { max-size: 10m, max-file: "3" }
+
+  frontend:
+    image: ${IMAGEN_FRONTEND:?falta IMAGEN_FRONTEND}
+    restart: unless-stopped
+    environment:
+      NODE_ENV: production
+      API_BACKEND_URL: http://api-lb:8080
+      PUBLIC_REGISTRATION: "false"
+      # A Next solo se llega por ALB <- CloudFront (SG con la lista de prefijos de CloudFront).
+      CLIENT_IP_HEADER: cloudfront-viewer-address
+    ports: ["3000:3000"]
+    security_opt: [no-new-privileges:true]
+    cap_drop: [ALL]
+    mem_limit: 384m
+    depends_on:
+      api-lb: { condition: service_healthy }
+    networks: [sicna]
+    logging:
+      driver: json-file
+      options: { max-size: 10m, max-file: "3" }
+
+networks:
+  sicna:
+    ipam:
+      config:
+        - subnet: 172.28.0.0/24
+          # IPs dinamicas solo en .128-.255: la .10 de api-lb nunca se asigna a otro contenedor.
+          ip_range: 172.28.0.128/25
+
+volumes:
+  # Evidencias de reclamos (UPLOAD_DIR) compartidas por las dos replicas.
+  evidencias:

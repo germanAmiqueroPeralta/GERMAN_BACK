@@ -129,7 +129,7 @@ Los timestamps del log van en UTC ISO-8601 y en la BD como `TIMESTAMPTZ`. Nunca 
 | 3.3.x Cookies | Cumple | `__Host-` en producción, `HttpOnly`, `Secure` y `SameSite=Lax` (`lib/cookie-names.ts`) |
 | 3.4.1 HSTS | Cumple | `next.config.ts` y el back en producción |
 | 3.4.3 CSP | Cumple | Nonce + `strict-dynamic`, `object-src 'none'` y `frame-ancestors 'none'` (`lib/csp.ts`, `proxy.ts`) |
-| 3.4.4 a 3.4.8 Otras cabeceras | Cumple | `Referrer-Policy`, `X-Frame-Options`, COOP, CORP en el back y `Permissions-Policy` |
+| 3.4.4 a 3.4.8 Otras cabeceras | Cumple | `Referrer-Policy`, `X-Frame-Options`, COOP, CORP en el back y `Permissions-Policy`. El back agrega además `X-Instance` (`src/core/http/instance_header.py`): identificador no sensible de la réplica (`INSTANCE_ID` o hostname del contenedor; se rechazan IPs) para demostrar el balanceo de carga (spec 008) |
 | 3.5.x CSRF | Cumple | Server Actions (Next valida `Origin`), `SameSite`, descargas `GET` sin efectos. El back no es accesible desde el navegador |
 
 ### V4 API
@@ -137,7 +137,7 @@ Los timestamps del log van en UTC ISO-8601 y en la BD como `TIMESTAMPTZ`. Nunca 
 |---|---|---|
 | 4.1.1 `Content-Type` | Cumple | JSON, y archivos con su tipo detectado |
 | 4.1.2 Solo HTTPS | Operación | Proxy TLS con HSTS |
-| 4.1.3 Cabeceras de proxy | Cumple | `TRUSTED_PROXIES` |
+| 4.1.3 Cabeceras de proxy | Cumple | `TRUSTED_PROXIES` (IPs o rangos CIDR). Solo si la conexión viene de un proxy de confianza se lee `CLIENT_IP_HEADER` (en AWS, `CloudFront-Viewer-Address`, que CloudFront siempre sobrescribe) y si no `X-Forwarded-For` recorrido de derecha a izquierda saltando proxies de confianza (`src/core/security/client_ip.py`). El front hace lo mismo en `lib/api/client-ip.ts` |
 | 4.2.x Mensajes HTTP | Cumple | Métodos limitados y tope de tamaño del cuerpo |
 | 4.3 y 4.4 GraphQL y WebSocket | N/A | |
 
