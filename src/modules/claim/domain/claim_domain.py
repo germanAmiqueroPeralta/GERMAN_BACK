@@ -5,6 +5,34 @@ from uuid import UUID
 
 ClaimStatus = Literal["pending", "in_review", "resolved", "rejected"]
 
+CLAIM_STATUS_LABELS: dict[str, str] = {
+    "pending": "Pendiente",
+    "in_review": "En revision",
+    "resolved": "Resuelto",
+    "rejected": "Rechazado",
+}
+
+# Maquina de estados del reclamo (spec 005, FR-012). Resuelto y rechazado son finales: no se reabren.
+# Reforzada en PostgreSQL por el trigger trg_claims_transition (migracion 015).
+CLAIM_TRANSITIONS: dict[str, frozenset[str]] = {
+    "pending": frozenset({"in_review", "resolved", "rejected"}),
+    "in_review": frozenset({"resolved", "rejected"}),
+    "resolved": frozenset(),
+    "rejected": frozenset(),
+}
+
+CLOSED_STATUSES: frozenset[str] = frozenset({"resolved", "rejected"})
+
+
+def next_statuses(status: str) -> frozenset[str]:
+    """Estados a los que puede pasar un reclamo desde `status` (sin contar quedarse igual)."""
+    return CLAIM_TRANSITIONS.get(status, frozenset())
+
+
+def can_transition(current: str, target: str) -> bool:
+    """Quedarse en el mismo estado siempre es valido; cambiar, solo si la tabla lo permite."""
+    return current == target or target in next_statuses(current)
+
 
 @dataclass
 class Claim:

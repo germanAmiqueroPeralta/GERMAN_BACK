@@ -28,9 +28,18 @@ def decode_access_token(token: str) -> dict[str, Any]:
     )
 
 
-def create_mfa_token(user_id: str) -> str:
+def create_mfa_token(user_id: str, state: dict[str, Any] | None = None) -> str:
+    """`state` (p. ej. el estado del MFA del usuario al emitirlo) viaja firmado: permite que el
+    token sea de un solo uso sin guardarlo en la base."""
     now = datetime.now(timezone.utc)
-    payload = {"sub": user_id, "iss": ISSUER, "aud": MFA_AUDIENCE, "iat": now, "exp": now + timedelta(minutes=MFA_TOKEN_MINUTES)}
+    payload = {
+        **(state or {}),
+        "sub": user_id,
+        "iss": ISSUER,
+        "aud": MFA_AUDIENCE,
+        "iat": now,
+        "exp": now + timedelta(minutes=MFA_TOKEN_MINUTES),
+    }
     return jwt.encode(payload, config.jwt_secret, algorithm=config.jwt_algorithm)
 
 

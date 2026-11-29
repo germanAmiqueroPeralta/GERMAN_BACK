@@ -3,6 +3,9 @@ from datetime import datetime
 from typing import Optional
 from uuid import UUID
 
+# Grupo por defecto de una prestacion sin encabezado propio (el mismo que usa el catalogo sembrado).
+DEFAULT_GROUP_NAME = "DIRECTO"
+
 
 @dataclass
 class CareService:
@@ -12,7 +15,7 @@ class CareService:
     name: str
     min_age_days: int
     max_age_days: int
-    group_name: str = "DIRECT"
+    group_name: str = DEFAULT_GROUP_NAME
     group_order: int = 1
     sort_order: int = 1
     min_interval_days: int = 0

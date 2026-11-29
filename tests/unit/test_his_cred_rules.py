@@ -13,9 +13,11 @@ from src.modules.his.domain.his_domain import (
     HisAttention,
     HisRule,
     birth_condition,
+    csv_cell,
     measure,
     relationship_label,
 )
+from src.modules.his.services import his_population_service
 from src.modules.his.services.his_coverage_service import level_of
 from src.modules.his.services.his_followup_service import assign_services, index_rules
 from src.modules.his.services.his_territory_service import core_name, normalize, pretty
@@ -144,3 +146,39 @@ def test_pretty():
 
 def test_core_name_quita_sufijo_entre_parentesis():
     assert core_name("Santa Elena (Huamanga)") == "SANTA ELENA"
+
+
+# ---------- Exportacion CSV: neutralizacion de formulas (Principio VI, OWASP CSV Injection) ----------
+
+class TestCsvCell:
+    @pytest.mark.parametrize("value", ["=HYPERLINK(\"http://x\")", "+1+1", "-2+3", "@SUM(A1)", "\tdato", "\rdato"])
+    def test_neutraliza_textos_que_empiezan_como_formula(self, value):
+        assert csv_cell(value) == f"'{value}"
+
+    @pytest.mark.parametrize("value", ["Ana", "", "2026-01-01", "a=b", " =1"])
+    def test_no_toca_textos_normales(self, value):
+        assert csv_cell(value) == value
+
+    @pytest.mark.parametrize("value", [-5, 0, 12.5, None])
+    def test_no_toca_numeros_ni_vacios(self, value):
+        assert csv_cell(value) == value
+
+
+async def test_export_children_neutraliza_las_celdas(monkeypatch):
+    row = {
+        "document_type": "DNI", "document_number": "12345678", "first_names": "=cmd|' /C calc'!A0",
+        "last_names": "@Perez", "birth_date": "2026-01-01", "gender": "M", "facility_name": "+PS",
+        "micro_red": "-MR", "coverage": {"attentions": 3, "value": -1, "level": "ok"},
+        "his_guardians": [], "linked": [{"relationship": "=Madre", "full_name": "Rosa"}],
+    }
+
+    async def list_children(query, page, size, scope):
+        return {"children": [row]}
+
+    monkeypatch.setattr(his_population_service, "list_children", list_children)
+    data = await his_population_service.export_children(his_population_service.ListQuery())
+    line = data["content"].splitlines()[1]
+    assert data["rows"] == 1
+    assert "'=cmd|" in line and ";'@Perez;" in line and ";'+PS;" in line and ";'-MR;" in line
+    assert "'=Madre: Rosa" in line
+    assert ";3;" in line and ";-1;" in line  # los numeros no se tocan

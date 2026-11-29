@@ -29,7 +29,7 @@ async def sync_from_his_if_due(guardian) -> None:
     if len(_last_sync) >= MAX_TRACKED_GUARDIANS:
         _last_sync.clear()
     _last_sync[guardian.id] = now
-    await safe_sync_from_his(guardian)
+    await safe_sync_from_his(guardian, requested_by=guardian.user_id)
 
 
 async def overview(user_id: UUID) -> dict:

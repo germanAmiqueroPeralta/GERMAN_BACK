@@ -1,3 +1,4 @@
+from ....core.security.territorial_scope import TerritorialScope
 from ...child.services.children_service import childService
 from ...guardian.services.guardians_service import guardianService
 from ..domain.child_guardian_domain import ChildGuardian
@@ -5,8 +6,11 @@ from ..domain.child_guardian_errors import ChildGuardianValidationError
 from ..repositories.child_guardian_repositories import childGuardianRepository
 
 
-async def create(child_guardian: ChildGuardian) -> ChildGuardian:
-    child = await childService.get_by_id(child_guardian.child_id)
+async def create(child_guardian: ChildGuardian, scope: TerritorialScope | None = None) -> ChildGuardian:
+    # Un nino fuera del alcance territorial se trata como inexistente (spec 007).
+    child = await (
+        childService.get_by_id(child_guardian.child_id, scope) if scope is not None else childService.get_by_id(child_guardian.child_id)
+    )
 
     if child is None:
         raise ChildGuardianValidationError("El child_id indicado no existe")

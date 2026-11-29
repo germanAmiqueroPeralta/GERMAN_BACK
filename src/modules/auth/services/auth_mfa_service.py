@@ -17,6 +17,10 @@ class MfaError(ValueError):
     pass
 
 
+class MfaTokenUsedError(ValueError):
+    """El mfa_token del login ya se uso (o el MFA cambio desde que se emitio)."""
+
+
 class ReauthLockedError(ValueError):
     def __init__(self, locked_until: datetime):
         super().__init__("cuenta bloqueada")
@@ -98,15 +102,40 @@ async def enable(user_id: UUID, session_id: UUID, code: str) -> list[str]:
     return codes
 
 
-async def verify_code(user_id: UUID, code: str) -> bool:
+def login_state(security: dict) -> dict:
+    """Estado del MFA que se firma dentro del mfa_token: cambia en cuanto se acepta un codigo TOTP
+    (avanza mfa_last_step) o se consume un codigo de respaldo, y con eso el token deja de servir."""
+    return {"mls": security["mfa_last_step"], "mrc": len(security["mfa_recovery_codes"] or [])}
+
+
+def _state_of(security: dict) -> tuple[int | None, int]:
+    state = login_state(security)
+    return state["mls"], state["mrc"]
+
+
+def expected_state(token_payload: dict) -> tuple[int | None, int]:
+    if "mrc" not in token_payload or "mls" not in token_payload:
+        raise MfaTokenUsedError("mfa_token sin estado")
+    mls, mrc = token_payload["mls"], token_payload["mrc"]
+    if (mls is not None and not isinstance(mls, int)) or not isinstance(mrc, int):
+        raise MfaTokenUsedError("mfa_token con estado invalido")
+    return mls, mrc
+
+
+async def verify_code(user_id: UUID, code: str, expected: tuple[int | None, int] | None = None) -> bool:
+    """Valida un codigo TOTP o de respaldo. Con `expected` (estado firmado en el mfa_token) el
+    token es de un solo uso: si el estado ya cambio lanza MfaTokenUsedError, y la actualizacion
+    es atomica (compare-and-swap) para que dos peticiones simultaneas no pasen las dos."""
     sec = await userService.security(user_id)
     if not sec or not sec["mfa_enabled"] or not sec["mfa_secret"]:
         return False
+    if expected is not None and _state_of(sec) != expected:
+        raise MfaTokenUsedError("mfa_token ya usado")
     secret = open_sealed(config.mfa_key, sec["mfa_secret"], context(user_id))
     step = totp.verify(secret, code, sec["mfa_last_step"])
     if step is not None:
-        return await userService.set_mfa_step(user_id, step)
-    if await userService.consume_recovery_code(user_id, totp.hash_recovery_code(code)):
+        return await userService.set_mfa_step(user_id, step, expected)
+    if await userService.consume_recovery_code(user_id, totp.hash_recovery_code(code), expected):
         await log_auth_event("LOGIN", user_id, "successful", {"mfa": "recovery_code"})
         return True
     return False

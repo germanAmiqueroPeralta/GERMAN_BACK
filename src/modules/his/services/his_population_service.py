@@ -7,7 +7,8 @@ from dataclasses import dataclass
 from datetime import date, timedelta
 from typing import Optional
 
-from ..domain.his_domain import DOCUMENT_TYPES, as_date, clean, relationship_label
+from ....core.security.territorial_scope import TerritorialScope
+from ..domain.his_domain import DOCUMENT_TYPES, as_date, clean, csv_cell, relationship_label
 from ..repositories import his_coverage_repository as coverage_repo
 from ..repositories import his_population_repository as population_repo
 from ..repositories.his_guardians_repository import get_children_of_guardian_ids, has_guardian_tables, list_his_guardians
@@ -77,13 +78,23 @@ async def _enrich(documents: list[str], his_rows: Optional[dict] = None) -> list
     return [_row(d, his_rows.get(d), coverage.get(d), parents.get(d, []), links.get(d, [])) for d in documents]
 
 
-async def list_children(query: ListQuery, page: int, size: int) -> dict:
+def his_facilities(scope: Optional[TerritorialScope]) -> Optional[list[int]]:
+    """Establecimientos de HIS del alcance territorial (spec 007); None = toda la red."""
+    return scope.his_facility_filter if scope is not None else None
+
+
+async def list_children(query: ListQuery, page: int, size: int, scope: Optional[TerritorialScope] = None) -> dict:
     today = date.today()
     size = max(1, min(size, MAX_PAGE))
     page = max(0, page)
+    facility_ids = his_facilities(scope)
+    if facility_ids is not None and (not facility_ids or (query.facility_id is not None and query.facility_id not in facility_ids)):
+        # Sin establecimientos de HIS en el alcance (o filtro por uno ajeno): no se consulta HIS.
+        return {"children": [], "total": 0, "page": page, "size": size, "order": "name"}
     min_birth, max_birth = _birth_range(query.age, today)
     filters = population_repo.ChildFilters(
-        q=query.q, micro_red=query.micro_red, facility_id=query.facility_id, min_birth=min_birth, max_birth=max_birth
+        q=query.q, micro_red=query.micro_red, facility_id=query.facility_id, min_birth=min_birth, max_birth=max_birth,
+        facility_ids=facility_ids,
     )
 
     if query.level or query.condition:
@@ -91,7 +102,7 @@ async def list_children(query: ListQuery, page: int, size: int) -> dict:
         documents = await population_repo.search_documents(filters, today) if (query.q or "").strip() else None
         page_docs, total = await coverage_repo.list_by_coverage(
             query.level, query.condition, query.micro_red, query.facility_id, min_birth, max_birth, documents,
-            page * size, size,
+            page * size, size, facility_ids,
         )
         rows = await _enrich(page_docs)
         order = "coverage"
@@ -104,7 +115,7 @@ async def list_children(query: ListQuery, page: int, size: int) -> dict:
     return {"children": rows, "total": total, "page": page, "size": size, "order": order}
 
 
-async def export_children(query: ListQuery) -> dict:
+async def export_children(query: ListQuery, scope: Optional[TerritorialScope] = None) -> dict:
     """CSV (separado por ; y con BOM, para que Excel lo abra con tildes) de todos los ninos del filtro."""
     out = io.StringIO()
     out.write("﻿")
@@ -118,17 +129,17 @@ async def export_children(query: ListQuery) -> dict:
     exported = 0
     page = 0
     while exported < EXPORT_MAX:
-        data = await list_children(query, page, EXPORT_PAGE)
+        data = await list_children(query, page, EXPORT_PAGE, scope)
         for r in data["children"]:
             cov = r["coverage"] or {}
-            writer.writerow([
+            writer.writerow([csv_cell(value) for value in [
                 r["document_type"], r["document_number"], r["first_names"] or "", r["last_names"] or "", r["birth_date"] or "",
                 r["gender"] or "", r["facility_name"] or "", r["micro_red"] or "", cov.get("birth_condition", ""),
                 cov.get("attentions", ""), cov.get("last_attention") or "", cov.get("due", ""), cov.get("done", ""),
                 cov.get("overdue", ""), cov.get("value", ""), level_names.get(cov.get("level"), ""),
                 " | ".join(f"{g['relationship']}: {g['full_name']} ({g['document_number']})" for g in r["his_guardians"]),
                 " | ".join(f"{l['relationship']}: {l['full_name']}" for l in r["linked"]),
-            ])
+            ]])
         exported += len(data["children"])
         if len(data["children"]) < EXPORT_PAGE:
             break
@@ -136,13 +147,16 @@ async def export_children(query: ListQuery) -> dict:
     return {"filename": f"ninos_his_{date.today().isoformat()}.csv", "content": out.getvalue(), "rows": exported}
 
 
-async def facilities() -> list[dict]:
-    rows = await coverage_repo.get_facilities()
+async def facilities(scope: Optional[TerritorialScope] = None) -> list[dict]:
+    facility_ids = his_facilities(scope)
+    if facility_ids == []:
+        return []
+    rows = await coverage_repo.get_facilities(facility_ids)
     if rows:
         return rows
     return [
         {"id": r["Id_Establecimiento"] or 0, "name": clean(r["Nombre_Establecimiento"]), "micro_red": clean(r["MicroRed"]), "children": r["children"]}
-        for r in await population_repo.get_scope_facilities(date.today())
+        for r in await population_repo.get_scope_facilities(date.today(), facility_ids)
     ]
 
 
@@ -167,18 +181,24 @@ async def attentions_by_month() -> dict:
 ACCOUNT_FILTERS = ("con_cuenta", "sin_cuenta")
 
 
-async def list_guardians(q: Optional[str], account: Optional[str], page: int, size: int) -> dict:
+async def list_guardians(
+    q: Optional[str], account: Optional[str], page: int, size: int, scope: Optional[TerritorialScope] = None
+) -> dict:
     """Padres de HIS (MAESTRO_APODERADO) paginados, con sus hijos y si ya tienen cuenta en SICNA.
-    `account`: con_cuenta = entran al portal; sin_cuenta = no registrados o registrados sin usuario."""
+    `account`: con_cuenta = entran al portal; sin_cuenta = no registrados o registrados sin usuario.
+    `scope`: solo padres con algun hijo en los establecimientos del alcance territorial."""
     size = max(1, min(size, MAX_PAGE))
     page = max(0, page)
+    facility_ids = his_facilities(scope)
+    if facility_ids == []:
+        return {"available": True, "guardians": [], "total": 0, "page": page, "size": size}
     if not await has_guardian_tables():
         return {"available": False, "guardians": [], "total": 0, "page": page, "size": size}
 
     program = await coverage_repo.get_program_guardians()
     with_account = {dni for dni, g in program.items() if g["has_account"]}
     registered = with_account if account in ACCOUNT_FILTERS else None
-    rows, total = await list_his_guardians(q, registered, account == "con_cuenta", page * size, size)
+    rows, total = await list_his_guardians(q, registered, account == "con_cuenta", page * size, size, facility_ids)
     children = await get_children_of_guardian_ids([r["Id_Apoderado"] for r in rows])
 
     result = []

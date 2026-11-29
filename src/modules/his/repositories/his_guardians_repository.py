@@ -91,14 +91,23 @@ def _document_list(documents: set[str]) -> str:
 
 
 async def list_his_guardians(
-    q: str | None, registered: set[str] | None, include: bool, offset: int, limit: int
+    q: str | None, registered: set[str] | None, include: bool, offset: int, limit: int,
+    facility_ids: list[int] | None = None,
 ) -> tuple[list[dict], int]:
     """Una pagina de padres de HIS (ordenados por apellidos) y el total del filtro.
-    `registered` + `include`: solo los que estan (o no estan) en ese conjunto de DNIs."""
+    `registered` + `include`: solo los que estan (o no estan) en ese conjunto de DNIs.
+    `facility_ids`: alcance territorial (spec 007): solo padres con algun hijo en esos establecimientos."""
     if not await has_guardian_tables():
         return [], 0
 
     clauses, params = ["1 = 1"], []
+    if facility_ids is not None:
+        ids = [int(f) for f in facility_ids] or [-1]
+        clauses.append(
+            "a.Id_Apoderado IN (SELECT pa.Id_Apoderado FROM dbo.PACIENTE_APODERADO pa "
+            f"JOIN dbo.MAESTRO_PACIENTE p ON p.Id_Paciente = pa.Id_Paciente WHERE p.Id_Establecimiento IN ({placeholders(len(ids))}))"
+        )
+        params += ids
     text = (q or "").strip()
     if text:
         if text.isdigit():

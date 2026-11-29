@@ -2,7 +2,7 @@ from datetime import date, datetime, timezone
 from typing import Optional
 from uuid import UUID
 
-from asyncpg.exceptions import ForeignKeyViolationError
+from asyncpg.exceptions import CheckViolationError, ForeignKeyViolationError
 from fastapi import Request
 from pydantic import BaseModel, Field
 
@@ -12,10 +12,12 @@ from ....core.http.uuid_param import InvalidUUIDError, parse_uuid
 from ..domain.claim_domain import Claim, ClaimStatus
 from ..domain.claim_errors import ClaimValidationError
 from ..services.claims_service import claimService
-from .claim_errors_handler import foreign_key_violation_error
+from .claim_errors_handler import check_violation_error, foreign_key_violation_error
 
 
 class ClaimUpdateRequest(BaseModel):
+    # `message` se acepta solo para responder 400 si cambia: el relato del padre es inmutable
+    # (validate_review). Asi el cliente sabe que su cambio no se aplico, en vez de ignorarlo en silencio.
     health_facility_id: Optional[UUID] = None
     service_id: Optional[UUID] = None
     attention_date: Optional[date] = None
@@ -24,10 +26,10 @@ class ClaimUpdateRequest(BaseModel):
     response: Optional[str] = None
 
 
-async def update_claim_handler(request: Request, claim_id: str, body: ClaimUpdateRequest):
+async def update_claim_handler(request: Request, claim_id: str, body: ClaimUpdateRequest, scope=None):
     try:
         claim_uuid = parse_uuid(claim_id, "claim_id")
-        current = await claimService.get_by_id(claim_uuid)
+        current = await claimService.get_by_id(claim_uuid, scope)
 
         if current is None:
             return error(404, "Reclamo no encontrado", ValueError(f"claim_id={claim_id}"))
@@ -70,6 +72,9 @@ async def update_claim_handler(request: Request, claim_id: str, body: ClaimUpdat
 
     except ForeignKeyViolationError as err:
         return foreign_key_violation_error(err)
+
+    except CheckViolationError as err:
+        return check_violation_error(err)
 
     except Exception as err:
         return error(500, "Error al actualizar el reclamo", err)

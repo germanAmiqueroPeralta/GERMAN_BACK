@@ -75,7 +75,14 @@ async def replace_snapshot(children: list[tuple], packages: list[tuple], service
 
 # ---------- Lecturas ----------
 
-def _child_filters(micro_red: Optional[str], facility_id: Optional[int], start: int = 1, alias: str = "c") -> tuple[str, list]:
+def _child_filters(
+    micro_red: Optional[str],
+    facility_id: Optional[int],
+    start: int = 1,
+    alias: str = "c",
+    facility_ids: Optional[list[int]] = None,
+) -> tuple[str, list]:
+    """facility_ids: alcance territorial (Id_Establecimiento de HIS); None = toda la red."""
     clauses, params = ["TRUE"], []
     if micro_red:
         params.append(micro_red)
@@ -83,7 +90,24 @@ def _child_filters(micro_red: Optional[str], facility_id: Optional[int], start: 
     if facility_id is not None:
         params.append(facility_id)
         clauses.append(f"{alias}.facility_id = ${start + len(params) - 1}")
+    if facility_ids is not None:
+        params.append(list(facility_ids))
+        clauses.append(f"{alias}.facility_id = ANY(${start + len(params) - 1}::int[])")
     return " AND ".join(clauses), params
+
+
+async def get_documents_by_facilities(facility_ids: list[int]) -> list[str]:
+    """Documentos de los ninos de HIS de esos establecimientos (alcance territorial, spec 007)."""
+    if not facility_ids:
+        return []
+    conn = await get_connection()
+    try:
+        rows = await conn.fetch(
+            "SELECT document_number FROM his_coverage_children WHERE facility_id = ANY($1::int[])", list(facility_ids)
+        )
+        return [r["document_number"] for r in rows]
+    finally:
+        await conn.close()
 
 
 # Nivel con los mismos cortes que el front (pct redondeado: 80% al dia, 50% con retraso).
@@ -95,10 +119,15 @@ LEVEL_SQL = """
 """
 
 
-async def get_stats(micro_red: Optional[str], facility_id: Optional[int], package_id: Optional[UUID]) -> dict:
+async def get_stats(
+    micro_red: Optional[str],
+    facility_id: Optional[int],
+    package_id: Optional[UUID],
+    facility_ids: Optional[list[int]] = None,
+) -> dict:
     conn = await get_connection()
     try:
-        where, params = _child_filters(micro_red, facility_id, start=2 if package_id else 1)
+        where, params = _child_filters(micro_red, facility_id, start=2 if package_id else 1, facility_ids=facility_ids)
         if package_id:
             base = f"""
                 SELECT c.document_number, c.facility_id, c.facility_name, c.micro_red,
@@ -136,7 +165,7 @@ async def get_stats(micro_red: Optional[str], facility_id: Optional[int], packag
         )
 
         # Por paquete: el nivel de cada nino se mide solo con las prestaciones de ese paquete.
-        pkg_where, pkg_params = _child_filters(micro_red, facility_id)
+        pkg_where, pkg_params = _child_filters(micro_red, facility_id, facility_ids=facility_ids)
         pkg_level = LEVEL_SQL.format(due="p.due", done="p.done")
         packages = await conn.fetch(
             f"""
@@ -161,6 +190,9 @@ async def get_stats(micro_red: Optional[str], facility_id: Optional[int], packag
             elif micro_red:
                 svc_params.append(micro_red)
                 facility_scope = "AND s.facility_id IN (SELECT DISTINCT COALESCE(facility_id, 0) FROM his_coverage_children WHERE micro_red = $2)"
+            if facility_ids is not None:
+                svc_params.append(list(facility_ids))
+                facility_scope += f" AND s.facility_id = ANY(${len(svc_params)}::int[])"
             services = await conn.fetch(
                 f"""
                 SELECT s.service_id::text AS id, SUM(s.children) AS children, SUM(s.due) AS due, SUM(s.done) AS done, SUM(s.overdue) AS overdue
@@ -183,10 +215,11 @@ async def get_stats(micro_red: Optional[str], facility_id: Optional[int], packag
         await conn.close()
 
 
-async def get_summary(today: date) -> dict:
+async def get_summary(today: date, facility_ids: Optional[list[int]] = None) -> dict:
     conn = await get_connection()
     try:
         level = LEVEL_SQL.format(due="due", done="done")
+        where, params = _child_filters(None, None, start=2, alias="his_coverage_children", facility_ids=facility_ids)
         row = await conn.fetchrow(
             f"""
             SELECT COUNT(*) AS children,
@@ -196,22 +229,27 @@ async def get_summary(today: date) -> dict:
                    COUNT(*) FILTER (WHERE {level} = 'ok') AS ok,
                    COUNT(*) FILTER (WHERE {level} = 'critical') AS critical
             FROM his_coverage_children
+            WHERE {where}
             """,
             today,
+            *params,
         )
         return dict(row)
     finally:
         await conn.close()
 
 
-async def get_facilities() -> list[dict]:
+async def get_facilities(facility_ids: Optional[list[int]] = None) -> list[dict]:
     conn = await get_connection()
     try:
         rows = await conn.fetch(
             """
             SELECT COALESCE(facility_id, 0) AS id, MAX(facility_name) AS name, MAX(micro_red) AS micro_red, COUNT(*) AS children
-            FROM his_coverage_children GROUP BY facility_id
-            """
+            FROM his_coverage_children
+            WHERE ($1::int[] IS NULL OR facility_id = ANY($1::int[]))
+            GROUP BY facility_id
+            """,
+            facility_ids,
         )
         return [dict(r) for r in rows]
     finally:
@@ -243,11 +281,12 @@ async def list_by_coverage(
     documents: Optional[list[str]],
     offset: int,
     limit: int,
+    facility_ids: Optional[list[int]] = None,
 ) -> tuple[list[str], int]:
     """Documentos que cumplen el estado/condicion (ordenados: los mas atrasados primero) y el total."""
     conn = await get_connection()
     try:
-        where, params = _child_filters(micro_red, facility_id)
+        where, params = _child_filters(micro_red, facility_id, facility_ids=facility_ids)
         clauses = [where]
 
         def add(sql: str, value) -> None:

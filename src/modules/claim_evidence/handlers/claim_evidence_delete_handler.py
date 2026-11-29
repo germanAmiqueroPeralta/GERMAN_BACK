@@ -4,10 +4,10 @@ from ....core.http.uuid_param import InvalidUUIDError, parse_uuid
 from ..services.claim_evidences_service import claimEvidenceService
 
 
-async def delete_claim_evidence_handler(claim_evidence_id: str):
+async def delete_claim_evidence_handler(claim_evidence_id: str, scope=None):
     try:
         claim_evidence_uuid = parse_uuid(claim_evidence_id, "claim_evidence_id")
-        result = await claimEvidenceService.delete(claim_evidence_uuid)
+        result = await claimEvidenceService.delete(claim_evidence_uuid, scope)
 
         if result == "not_found":
             return error(404, "Evidencia no encontrada", ValueError(f"claim_evidence_id={claim_evidence_id}"))

@@ -128,21 +128,21 @@ def syncs(monkeypatch):
 
 
 async def test_el_portal_sincroniza_con_his_una_vez_por_periodo(syncs):
-    guardian = SimpleNamespace(id=uuid4())
+    guardian = SimpleNamespace(id=uuid4(), user_id=uuid4())
     for _ in range(5):
         await portal.sync_from_his_if_due(guardian)
     assert syncs == [guardian.id]
 
 
 async def test_cada_padre_se_sincroniza_por_separado(syncs):
-    a, b = SimpleNamespace(id=uuid4()), SimpleNamespace(id=uuid4())
+    a, b = SimpleNamespace(id=uuid4(), user_id=uuid4()), SimpleNamespace(id=uuid4(), user_id=uuid4())
     await portal.sync_from_his_if_due(a)
     await portal.sync_from_his_if_due(b)
     assert syncs == [a.id, b.id]
 
 
 async def test_vuelve_a_sincronizar_pasado_el_periodo(syncs, monkeypatch):
-    guardian = SimpleNamespace(id=uuid4())
+    guardian = SimpleNamespace(id=uuid4(), user_id=uuid4())
     await portal.sync_from_his_if_due(guardian)
     real = portal.time.monotonic
     monkeypatch.setattr(portal.time, "monotonic", lambda: real() + portal.SYNC_EVERY_SECONDS + 1)

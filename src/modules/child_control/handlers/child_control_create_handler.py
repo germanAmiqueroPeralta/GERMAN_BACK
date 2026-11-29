@@ -27,7 +27,7 @@ class ChildControlCreateRequest(BaseModel):
     notes: Optional[str] = None
 
 
-async def create_child_control_handler(request: Request, body: ChildControlCreateRequest):
+async def create_child_control_handler(request: Request, body: ChildControlCreateRequest, scope=None):
     try:
         child_control = ChildControl(
             id=uuid4(),
@@ -44,7 +44,7 @@ async def create_child_control_handler(request: Request, body: ChildControlCreat
             registered_by=UUID(request.state.user["sub"]),
         )
 
-        created = await childControlService.create(child_control)
+        created = await childControlService.create(child_control, scope)
         return success(201, "Control registrado correctamente", created.to_dict())
 
     except ChildControlValidationError as err:

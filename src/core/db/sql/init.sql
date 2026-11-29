@@ -104,7 +104,7 @@ CREATE TABLE IF NOT EXISTS permissions (
 
 CREATE TABLE IF NOT EXISTS role_permission (
     role_id UUID NOT NULL REFERENCES roles(id) ON DELETE CASCADE,
-    permission_id UUID NOT NULL REFERENCES permissions(id) ON DELETE CASCADE,
+    permission_id UUID NOT NULL REFERENCES permissions(id) ON DELETE RESTRICT,
     PRIMARY KEY (role_id, permission_id)
 );
 
@@ -226,7 +226,7 @@ CREATE TABLE IF NOT EXISTS care_services (
     code VARCHAR(80) NOT NULL,
     name VARCHAR(300) NOT NULL,
 
-    group_name VARCHAR(150) NOT NULL DEFAULT 'DIRECT',
+    group_name VARCHAR(150) NOT NULL DEFAULT 'DIRECTO',
     group_order INTEGER NOT NULL DEFAULT 1,
     sort_order INTEGER NOT NULL DEFAULT 1,
 

@@ -7,6 +7,7 @@ from pydantic import BaseModel, Field
 
 from ....core.http.error import error
 from ....core.http.succes import success
+from ....core.security.access_error import AccessDeniedError
 from ....core.http.uuid_param import InvalidUUIDError, parse_uuid
 from ..domain.child_domain import BirthCondition, Child, Gender
 from ..domain.child_errors import ChildValidationError
@@ -32,10 +33,10 @@ class ChildUpdateRequest(BaseModel):
     active: Optional[bool] = None
 
 
-async def update_child_handler(child_id: str, body: ChildUpdateRequest):
+async def update_child_handler(child_id: str, body: ChildUpdateRequest, scope=None):
     try:
         child_uuid = parse_uuid(child_id, "child_id")
-        current = await childService.get_by_id(child_uuid)
+        current = await childService.get_by_id(child_uuid, scope)
 
         if current is None:
             return error(404, "Nino no encontrado", ValueError(f"child_id={child_id}"))
@@ -62,7 +63,7 @@ async def update_child_handler(child_id: str, body: ChildUpdateRequest):
             registered_by=current.registered_by,
         )
 
-        updated = await childService.update(child, current)
+        updated = await childService.update(child, current, scope)
 
         if updated is None:
             return error(404, "Nino no encontrado", ValueError(f"child_id={child_id}"))
@@ -71,6 +72,9 @@ async def update_child_handler(child_id: str, body: ChildUpdateRequest):
 
     except InvalidUUIDError as err:
         return error(400, str(err), err)
+
+    except AccessDeniedError as err:
+        return error(403, str(err), err)
 
     except ChildValidationError as err:
         return error(400, str(err), err)

@@ -9,12 +9,12 @@ from ..domain.claim_evidence_errors import ClaimEvidenceValidationError
 from ..services.claim_evidences_service import claimEvidenceService
 
 
-async def create_claim_evidence_handler(claim_id: str, file: UploadFile):
+async def create_claim_evidence_handler(claim_id: str, file: UploadFile, scope=None):
     try:
         claim_uuid = parse_uuid(claim_id, "claim_id")
         content = await file.read(MAX_EVIDENCE_BYTES + 1)
 
-        created = await claimEvidenceService.create(claim_uuid, file.filename or "", content)
+        created = await claimEvidenceService.create(claim_uuid, file.filename or "", content, scope)
         return success(201, "Evidencia subida correctamente", created.to_dict())
 
     except InvalidUUIDError as err:

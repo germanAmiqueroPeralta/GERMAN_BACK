@@ -1,5 +1,7 @@
 from datetime import date
 
+from ....core.security.territorial_scope import TerritorialScope
+
 from ...care_package.services.care_packages_service import carePackageService
 from ...care_service.services.care_services_service import careServiceService
 from ...child.services.children_service import childService
@@ -8,11 +10,16 @@ from ..domain.child_control_domain import ChildControl
 from ..domain.child_control_errors import ChildControlValidationError
 
 
-async def validate_child_control(child_control: ChildControl, is_new: bool, facility_changed: bool) -> None:
+async def validate_child_control(
+    child_control: ChildControl, is_new: bool, facility_changed: bool, scope: TerritorialScope | None = None
+) -> None:
     if (child_control.status == "completed") != (child_control.completed_date is not None):
         raise ChildControlValidationError("Un control completed debe tener completed_date, y solo ese estado puede tenerla")
 
-    child = await childService.get_by_id(child_control.child_id)
+    # Un nino fuera del alcance territorial se trata como inexistente (spec 007).
+    child = await (
+        childService.get_by_id(child_control.child_id, scope) if scope is not None else childService.get_by_id(child_control.child_id)
+    )
 
     if child is None:
         raise ChildControlValidationError("El child_id indicado no existe")

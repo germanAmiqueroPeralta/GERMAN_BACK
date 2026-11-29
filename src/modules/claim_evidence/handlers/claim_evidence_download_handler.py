@@ -6,10 +6,10 @@ from ..domain.claim_evidence_errors import ClaimEvidenceIntegrityError
 from ..services.claim_evidences_service import claimEvidenceService
 
 
-async def download_claim_evidence_handler(claim_evidence_id: str):
+async def download_claim_evidence_handler(claim_evidence_id: str, scope=None):
     try:
         claim_evidence_uuid = parse_uuid(claim_evidence_id, "claim_evidence_id")
-        claim_evidence = await claimEvidenceService.get_by_id(claim_evidence_uuid)
+        claim_evidence = await claimEvidenceService.get_by_id(claim_evidence_uuid, scope)
 
         if claim_evidence is None:
             return error(404, "Evidencia no encontrada", ValueError(f"claim_evidence_id={claim_evidence_id}"))

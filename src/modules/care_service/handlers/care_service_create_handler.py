@@ -5,7 +5,7 @@ from pydantic import BaseModel, Field
 
 from ....core.http.error import error
 from ....core.http.succes import success
-from ..domain.care_service_domain import CareService
+from ..domain.care_service_domain import DEFAULT_GROUP_NAME, CareService
 from ..domain.care_service_errors import CareServiceValidationError
 from ..services.care_services_service import careServiceService
 
@@ -14,7 +14,7 @@ class CareServiceCreateRequest(BaseModel):
     package_id: UUID
     code: str = Field(pattern=r"^[A-Z0-9_]{2,80}$")
     name: str = Field(min_length=1, max_length=300)
-    group_name: str = Field(default="DIRECT", min_length=1, max_length=150)
+    group_name: str = Field(default=DEFAULT_GROUP_NAME, min_length=1, max_length=150)
     group_order: int = 1
     sort_order: int = 1
     min_age_days: int = Field(ge=0)
