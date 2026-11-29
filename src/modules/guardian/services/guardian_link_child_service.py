@@ -6,7 +6,6 @@ from ...child.services.children_service import childService
 from ...child_guardian.domain.child_guardian_domain import ChildGuardian
 from ...guardian_his_child.domain.guardian_his_child_domain import GuardianHisChild
 from ...his.domain.his_domain import HisChild
-from ...guardian_his_child.services.guardian_his_child_sync_service import safe_sync_from_his
 from ...his.services.his_service import hisService
 from ..domain.guardian_domain import Guardian
 from ..domain.guardian_errors import GuardianChildNotFoundError, GuardianConflictError
@@ -124,20 +123,3 @@ async def find_child_self_service(identifier: str, birth_date: date, ip: str | N
     await record_link_attempt(identifier, ip, user_id, True)
     return child
 
-
-async def link_child_self_service(
-    guardian: Guardian, identifier: str, birth_date: date, relationship: str, ip: str | None
-) -> dict:
-    child = await find_child_self_service(identifier, birth_date, ip, guardian.user_id)
-    his_relationship = await his_confirmed_relationship(guardian.dni, child)
-
-    try:
-        await attach_child(guardian, child, his_relationship or relationship, verified=his_relationship is not None)
-    except GuardianConflictError:
-        pass
-
-    if his_relationship:
-        # HIS lo confirmo con este hijo: se le vinculan tambien todos sus otros hijos de HIS.
-        await safe_sync_from_his(guardian)
-        return verified_summary(identifier, his_relationship)
-    return pending_summary(identifier, relationship)

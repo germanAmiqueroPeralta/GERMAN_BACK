@@ -25,7 +25,7 @@ class ClaimCreateRequest(BaseModel):
     message: str = Field(min_length=1)
 
 
-async def create_claim_handler(request: Request, body: ClaimCreateRequest):
+async def create_claim_handler(request: Request, body: ClaimCreateRequest, scope=None):
     try:
         claim = Claim(
             id=uuid4(),
@@ -40,7 +40,7 @@ async def create_claim_handler(request: Request, body: ClaimCreateRequest):
             message=body.message,
         )
 
-        created = await claimService.create(claim)
+        created = await claimService.create(claim, scope)
         return success(201, "Reclamo registrado correctamente", created.to_dict())
 
     except ClaimValidationError as err:

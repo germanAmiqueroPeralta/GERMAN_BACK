@@ -9,6 +9,7 @@ from ....core.http.error import error
 from ....core.http.list import list_response
 from ....core.http.succes import success
 from ....core.http.uuid_param import InvalidUUIDError, parse_uuid
+from ....core.security.territorial_scope import TerritorialScope
 from ...his.domain.his_domain import clean
 from ..domain.guardian_his_child_domain import GuardianHisChild
 from ..domain.guardian_his_child_errors import GuardianHisChildConflictError, GuardianHisChildValidationError
@@ -38,7 +39,7 @@ def clean_name(value: str | None) -> str | None:
     return " ".join(value.split()) or None
 
 
-async def create_handler(request: Request, body: GuardianHisChildCreateRequest):
+async def create_handler(request: Request, body: GuardianHisChildCreateRequest, scope: Optional[TerritorialScope] = None):
     try:
         link = await guardianHisChildService.create(
             GuardianHisChild(
@@ -48,7 +49,8 @@ async def create_handler(request: Request, body: GuardianHisChildCreateRequest):
                 relationship=body.relationship,
                 child_name=clean_name(body.child_name),
                 linked_by=parse_uuid(request.state.user["sub"], "sub"),
-            )
+            ),
+            scope,
         )
         # Vinculado a mano: si antes se habia desvinculado a proposito, deja de estar excluido.
         await guardianHisChildService.remove_exclusion(link.guardian_id, link.document_number)
@@ -70,10 +72,10 @@ async def create_handler(request: Request, body: GuardianHisChildCreateRequest):
         return error(500, "Error al vincular el nino de HIS-MINSA", err)
 
 
-async def get_all_handler(guardian_id: str | None, document_number: str | None):
+async def get_all_handler(guardian_id: str | None, document_number: str | None, scope: Optional[TerritorialScope] = None):
     try:
         guardian_uuid = parse_uuid(guardian_id, "guardian_id") if guardian_id else None
-        links = await guardianHisChildService.get_all(guardian_uuid, document_number)
+        links = await guardianHisChildService.get_all(guardian_uuid, document_number, scope)
         rows = [link.to_dict() for link in links]
 
         # Nombre del nino segun HIS (si la BD lo trae), para mostrarlo en la lista de padres.
@@ -97,10 +99,12 @@ async def get_all_handler(guardian_id: str | None, document_number: str | None):
         return error(500, "Error al obtener los vinculos con HIS-MINSA", err)
 
 
-async def update_handler(guardian_id: str, document_number: str, body: GuardianHisChildUpdateRequest):
+async def update_handler(
+    guardian_id: str, document_number: str, body: GuardianHisChildUpdateRequest, scope: Optional[TerritorialScope] = None
+):
     try:
         guardian_uuid = parse_uuid(guardian_id, "guardian_id")
-        current = next(iter(await guardianHisChildService.get_all(guardian_uuid, document_number)), None)
+        current = await guardianHisChildService.get_by_id(guardian_uuid, document_number, scope)
 
         if current is None:
             return error(404, "Vinculo no encontrado", ValueError(f"guardian_id={guardian_id} document={document_number}"))
@@ -116,14 +120,19 @@ async def update_handler(guardian_id: str, document_number: str, body: GuardianH
     except InvalidUUIDError as err:
         return error(400, str(err), err)
 
+    except SqlServerUnavailableError as err:
+        return error(503, str(err), err)
+
     except Exception as err:
         return error(500, "Error al actualizar el vinculo", err)
 
 
-async def delete_handler(guardian_id: str, document_number: str, request: Optional[Request] = None):
+async def delete_handler(
+    guardian_id: str, document_number: str, request: Optional[Request] = None, scope: Optional[TerritorialScope] = None
+):
     try:
         guardian_uuid = parse_uuid(guardian_id, "guardian_id")
-        result = await guardianHisChildService.delete(guardian_uuid, document_number)
+        result = await guardianHisChildService.delete(guardian_uuid, document_number, scope)
 
         if result == "not_found":
             return error(404, "Vinculo no encontrado", ValueError(f"guardian_id={guardian_id} document={document_number}"))
@@ -135,6 +144,9 @@ async def delete_handler(guardian_id: str, document_number: str, request: Option
 
     except InvalidUUIDError as err:
         return error(400, str(err), err)
+
+    except SqlServerUnavailableError as err:
+        return error(503, str(err), err)
 
     except Exception as err:
         return error(500, "Error al desvincular el nino", err)

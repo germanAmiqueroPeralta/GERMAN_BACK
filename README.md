@@ -4,7 +4,7 @@ API en **FastAPI** + **PostgreSQL**.
 
 ## Requisitos
 
-- Python 3.10 o superior
+- Python 3.14 (la versión que usan el CI y la imagen Docker `python:3.14.9-slim-trixie`)
 - PostgreSQL
 - [uv](https://docs.astral.sh/uv/) (opcional)
 
@@ -82,7 +82,7 @@ Abre:
 
 ## Seguridad (OWASP ASVS 5.0 nivel 2)
 
-La matriz de cumplimiento del sistema (back + signa + HIS), con la documentación que exige el estándar, está en [`ASVS.md`](ASVS.md). Para aplicar la migración `008` (`ACCESS_DENIED` en la auditoría): `python -m scripts.migrate`.
+La matriz de cumplimiento del sistema (back + front + HIS), con la documentación que exige el estándar, está en [`ASVS.md`](ASVS.md). Para aplicar la migración `008` (`ACCESS_DENIED` en la auditoría): `python -m scripts.migrate`.
 
 ## Comandos útiles
 
@@ -99,4 +99,4 @@ Con uv, antepón `uv run` a cada comando.
 docker build -t sicna-backend .
 ```
 
-La imagen corre uvicorn en `:8000` como usuario sin privilegios; las variables van por entorno (o `*_FILE` para secretos). Para levantar back + front juntos, usar `compose.yaml` en la raíz del proyecto (`../compose.yaml`).
+La imagen corre uvicorn en `:8000` como usuario sin privilegios; las variables van por entorno (o `*_FILE` para secretos). El proyecto no incluye un archivo de Compose: para levantar back + front juntos, construir y ejecutar la imagen de cada repositorio (`srs-back/` y `srs-front/`, cada uno con su `Dockerfile`) y apuntar `API_BACKEND_URL` del front a este backend.

@@ -16,17 +16,26 @@ from uuid import UUID
 
 from ....core.logger.logger import logger
 from ...guardian.domain.guardian_domain import Guardian
-# Se importa el modulo (no el objeto): guardians_service tambien importa este archivo (import circular).
-from ...guardian.services import guardians_service
 from ...his.services.his_service import hisService
 from ..domain.guardian_his_child_domain import GuardianHisChild
 from ..repositories.guardian_his_child_repositories import guardianHisChildRepository
 from ..repositories.guardian_his_exclusion_repository import get_excluded_documents
 
 
-async def sync_from_his(guardian: Optional[Guardian], linked_by: Optional[UUID] = None, trusted: bool = False) -> int:
+async def sync_from_his(
+    guardian: Optional[Guardian],
+    linked_by: Optional[UUID] = None,
+    trusted: bool = False,
+    requested_by: Optional[UUID] = None,
+) -> int:
     """Vincula (o aprueba) los hijos de HIS del padre. `trusted`: el personal lo identifico, no hace falta
-    que ya tenga un vinculo verificado. Devuelve cuantos vinculos agrego o aprobo."""
+    que ya tenga un vinculo verificado. Devuelve cuantos vinculos agrego o aprobo.
+
+    `linked_by`: usuario del personal que provoco la sincronizacion (queda en `linked_by` de los vinculos
+    nuevos y en `verified_by` de los pendientes que se aprueban).
+    `requested_by`: usuario del propio padre cuando la sincronizacion la provoca el portal (registro,
+    vincular un hijo o abrir el portal). Solo se usa como `linked_by` de los vinculos nuevos, para que no
+    queden en NULL; `verified_by` sigue en NULL porque la aprobacion la hizo HIS, no el personal."""
     if guardian is None or not guardian.dni or not getattr(guardian, "active", True):
         return 0
 
@@ -51,23 +60,31 @@ async def sync_from_his(guardian: Optional[Guardian], linked_by: Optional[UUID] 
                     document_number=child.document_number,
                     birth_date=child.birth_date,
                     relationship=child.relationship,
-                    linked_by=linked_by,
+                    linked_by=linked_by or requested_by,
                     verified=True,
                 )
             )
             changed += created is not None
         elif not link.verified:
-            changed += await guardians_service.guardianService.approve_pending_link("his", guardian.id, child.document_number, linked_by)
+            # Import local: los servicios de guardian importan este archivo (evita un import circular).
+            from ...guardian.services.guardians_service import guardianService
+
+            changed += await guardianService.approve_pending_link("his", guardian.id, child.document_number, linked_by)
 
     if changed:
         logger.info(f"Vinculos automaticos desde HIS: {changed} para el padre {guardian.id}")
     return changed
 
 
-async def safe_sync_from_his(guardian: Optional[Guardian], linked_by: Optional[UUID] = None, trusted: bool = False) -> int:
+async def safe_sync_from_his(
+    guardian: Optional[Guardian],
+    linked_by: Optional[UUID] = None,
+    trusted: bool = False,
+    requested_by: Optional[UUID] = None,
+) -> int:
     """Igual que sync_from_his, pero si HIS no responde no interrumpe lo que se estaba haciendo."""
     try:
-        return await sync_from_his(guardian, linked_by, trusted)
+        return await sync_from_his(guardian, linked_by, trusted, requested_by)
     except Exception as err:
         logger.error(f"No se pudieron vincular automaticamente los hijos de HIS: {err}")
         return 0

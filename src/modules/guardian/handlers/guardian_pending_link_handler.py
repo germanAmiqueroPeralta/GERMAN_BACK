@@ -33,18 +33,18 @@ def serialize(row: dict) -> dict:
     }
 
 
-async def get_pending_links_handler():
+async def get_pending_links_handler(scope=None):
     try:
-        rows = await get_pending_links()
+        rows = await get_pending_links(scope)
         return success(200, "Vinculos pendientes obtenidos correctamente", [serialize(row) for row in rows])
 
     except Exception as err:
         return error(500, "Error al obtener los vinculos pendientes", err)
 
 
-async def approve_pending_link_handler(caller_id: UUID, body: PendingLinkRequest):
+async def approve_pending_link_handler(caller_id: UUID, body: PendingLinkRequest, scope=None):
     try:
-        if not await approve_pending_link(body.source, body.guardian_id, validate_key(body), caller_id):
+        if not await approve_pending_link(body.source, body.guardian_id, validate_key(body), caller_id, scope):
             return error(404, "No hay un vinculo pendiente con esos datos", ValueError(body.model_dump_json()))
         return success(200, "Vinculo verificado: el padre ya puede ver la informacion del nino")
 
@@ -55,9 +55,9 @@ async def approve_pending_link_handler(caller_id: UUID, body: PendingLinkRequest
         return error(500, "Error al verificar el vinculo", err)
 
 
-async def reject_pending_link_handler(body: PendingLinkRequest):
+async def reject_pending_link_handler(body: PendingLinkRequest, caller_id: UUID | None = None, scope=None):
     try:
-        if not await reject_pending_link(body.source, body.guardian_id, validate_key(body)):
+        if not await reject_pending_link(body.source, body.guardian_id, validate_key(body), caller_id, scope):
             return error(404, "No hay un vinculo pendiente con esos datos", ValueError(body.model_dump_json()))
         return success(200, "Solicitud de vinculo rechazada")
 

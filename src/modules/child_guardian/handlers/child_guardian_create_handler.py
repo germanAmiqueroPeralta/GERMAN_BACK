@@ -17,7 +17,7 @@ class ChildGuardianCreateRequest(BaseModel):
     relationship: Optional[str] = Field(default=None, min_length=1, max_length=50)
 
 
-async def create_child_guardian_handler(body: ChildGuardianCreateRequest):
+async def create_child_guardian_handler(body: ChildGuardianCreateRequest, scope=None):
     try:
         child_guardian = ChildGuardian(
             child_id=body.child_id,
@@ -25,7 +25,7 @@ async def create_child_guardian_handler(body: ChildGuardianCreateRequest):
             relationship=body.relationship,
         )
 
-        created = await childGuardianService.create(child_guardian)
+        created = await childGuardianService.create(child_guardian, scope)
         return success(201, "Apoderado vinculado al nino correctamente", created.to_dict())
 
     except ChildGuardianValidationError as err:

@@ -11,7 +11,7 @@ class ChildGuardianUpdateRequest(BaseModel):
     relationship: str = Field(min_length=1, max_length=50)
 
 
-async def update_child_guardian_handler(child_id: str, guardian_id: str, body: ChildGuardianUpdateRequest):
+async def update_child_guardian_handler(child_id: str, guardian_id: str, body: ChildGuardianUpdateRequest, scope=None):
     try:
         child_uuid = parse_uuid(child_id, "child_id")
         guardian_uuid = parse_uuid(guardian_id, "guardian_id")
@@ -22,7 +22,7 @@ async def update_child_guardian_handler(child_id: str, guardian_id: str, body: C
             relationship=body.relationship,
         )
 
-        updated = await childGuardianService.update(child_guardian)
+        updated = await childGuardianService.update(child_guardian, scope)
 
         if updated is None:
             return error(404, "Vinculo no encontrado", ValueError(f"child_id={child_id} guardian_id={guardian_id}"))

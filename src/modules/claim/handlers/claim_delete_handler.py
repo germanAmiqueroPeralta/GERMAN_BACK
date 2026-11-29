@@ -4,10 +4,10 @@ from ....core.http.uuid_param import InvalidUUIDError, parse_uuid
 from ..services.claims_service import claimService
 
 
-async def delete_claim_handler(claim_id: str):
+async def delete_claim_handler(claim_id: str, scope=None):
     try:
         claim_uuid = parse_uuid(claim_id, "claim_id")
-        result = await claimService.delete(claim_uuid)
+        result = await claimService.delete(claim_uuid, scope)
 
         if result == "not_found":
             return error(404, "Reclamo no encontrado", ValueError(f"claim_id={claim_id}"))

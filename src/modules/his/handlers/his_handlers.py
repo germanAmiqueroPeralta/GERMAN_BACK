@@ -10,10 +10,14 @@ from ...guardian_his_child.services.guardian_his_children_service import guardia
 from ..services.his_service import hisService
 
 
-async def child_handler(document_number: str):
+async def child_handler(document_number: str, scope=None):
     try:
         if not re.fullmatch(r"\d{8}", document_number):
             return error(400, "El DNI o CNV debe tener 8 digitos", ValueError(document_number))
+
+        # Alcance territorial (spec 007): un nino de un establecimiento ajeno se trata como no encontrado.
+        if not await hisService.filter_documents([document_number], scope):
+            return error(404, f"No hay ningun nino con documento {document_number} en HIS-MINSA", ValueError(document_number))
 
         data = await hisService.followup([{"document_number": document_number}], with_attentions=True)
 
@@ -42,12 +46,16 @@ async def child_handler(document_number: str):
         return error(500, "Error al consultar HIS-MINSA", err)
 
 
-async def guardian_handler(guardian_id: str):
+async def guardian_handler(guardian_id: str, scope=None, caller_id=None):
     try:
         guardian_uuid = parse_uuid(guardian_id, "guardian_id")
-        guardian = await guardianService.get_by_id(guardian_uuid)
-        # Si ya tiene algun vinculo verificado, se le agregan solos los hijos que HIS asocia a su DNI.
-        await safe_sync_from_his(guardian)
+        # Alcance territorial (spec 007): un padre sin hijos en el territorio no existe para el coordinador.
+        guardian = await (guardianService.get_by_id(guardian_uuid, scope) if scope is not None else guardianService.get_by_id(guardian_uuid))
+        if guardian is None and scope is not None and not scope.unrestricted:
+            return error(404, "Apoderado no encontrado", ValueError(f"guardian_id={guardian_id}"))
+        # Si ya tiene algun vinculo verificado, se le agregan solos los hijos que HIS asocia a su DNI
+        # (linked_by = el personal que abrio la ficha).
+        await safe_sync_from_his(guardian, linked_by=caller_id)
         links = await guardianHisChildService.get_all(guardian_uuid, None)
         data = await hisService.followup([link.to_dict() for link in links])
 

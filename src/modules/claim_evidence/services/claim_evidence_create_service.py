@@ -2,6 +2,7 @@ import hashlib
 from pathlib import PurePath
 from uuid import UUID, uuid4
 
+from ....core.security.territorial_scope import TerritorialScope
 from ....core.storage.file_storage import delete_file, save_file
 from ...claim.services.claims_service import claimService
 from ..domain.claim_evidence_domain import MAX_EVIDENCE_BYTES, MAX_EVIDENCES_PER_CLAIM, ClaimEvidence
@@ -23,8 +24,9 @@ def detect_file_type(content: bytes) -> tuple[str, str]:
     raise ClaimEvidenceValidationError("Solo se permiten archivos JPG, PNG o PDF")
 
 
-async def create(claim_id: UUID, original_name: str, content: bytes) -> ClaimEvidence:
-    claim = await claimService.get_by_id(claim_id)
+async def create(claim_id: UUID, original_name: str, content: bytes, scope: TerritorialScope | None = None) -> ClaimEvidence:
+    # Un reclamo fuera del alcance territorial se trata como inexistente (spec 007).
+    claim = await (claimService.get_by_id(claim_id, scope) if scope is not None else claimService.get_by_id(claim_id))
 
     if claim is None:
         raise ClaimEvidenceValidationError("El claim_id indicado no existe")

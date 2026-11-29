@@ -1,3 +1,5 @@
+from ..domain.care_service_domain import DEFAULT_GROUP_NAME
+
 VACCINES = [
     ("RN_BCG", "BCG al nacer", 0, 60),
     ("RN_HVB", "Hepatitis B al nacer", 0, 60),
@@ -17,7 +19,7 @@ VACCINES = [
 ]
 
 CARE_SERVICES = {
-    "INMUNIZACIONES": [("DIRECTO", VACCINES)],
+    "INMUNIZACIONES": [(DEFAULT_GROUP_NAME, VACCINES)],
     "IAG_08": [
         ("CNV EN LINEA", [
             ("CNV_LIGA", "Liga / corte CNV", 0, 28),
@@ -47,7 +49,7 @@ CARE_SERVICES = {
             ("VISITA_HIGIENE", "Higiene del recién nacido", 0, 28),
         ]),
     ],
-    "IAG_09": [("DIRECTO", [
+    "IAG_09": [(DEFAULT_GROUP_NAME, [
         ("HIERRO_PREMATURO", "Culminación de suplementación con hierro", 0, 730),
         ("HB_PREMATURO", "Dosaje de hemoglobina", 0, 730),
     ])],
@@ -83,7 +85,7 @@ CARE_SERVICES = {
         ("SUPLEMENTACION - ESQUEMA 2 AÑOS", [("HIERRO_2", "Suplementación esquema 2 años", 730, 1094)]),
         ("PROFILAXIS ANTIPARASITARIA", [("ANTIPARASITARIO_2", "Profilaxis antiparasitaria", 730, 1094)]),
     ],
-    "IAG_18": [("DIRECTO", [
+    "IAG_18": [(DEFAULT_GROUP_NAME, [
         ("NUTRICION_60", "Seguimiento nutricional a 60 días", 730, 1094),
         ("NUTRICION_100", "Seguimiento nutricional a 100 días", 730, 1094),
     ])],

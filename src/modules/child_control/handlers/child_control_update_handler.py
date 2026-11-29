@@ -25,10 +25,10 @@ class ChildControlUpdateRequest(BaseModel):
     notes: Optional[str] = None
 
 
-async def update_child_control_handler(child_control_id: str, body: ChildControlUpdateRequest):
+async def update_child_control_handler(child_control_id: str, body: ChildControlUpdateRequest, scope=None):
     try:
         child_control_uuid = parse_uuid(child_control_id, "child_control_id")
-        current = await childControlService.get_by_id(child_control_uuid)
+        current = await childControlService.get_by_id(child_control_uuid, scope)
 
         if current is None:
             return error(404, "Control no encontrado", ValueError(f"child_control_id={child_control_id}"))

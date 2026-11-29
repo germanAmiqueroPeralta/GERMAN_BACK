@@ -29,6 +29,19 @@ def clean(value) -> Optional[str]:
     return text or None
 
 
+# Una celda de texto que empieza con uno de estos caracteres la hoja de calculo la toma como formula.
+CSV_FORMULA_START = ("=", "+", "-", "@", "\t", "\r")
+
+
+def csv_cell(value):
+    """Neutraliza la inyeccion de formulas en CSV (OWASP "CSV Injection"), igual que `toCsv()` del frontend:
+    el texto que empieza con =, +, -, @, tabulador o retorno de carro se antepone con ' para que se muestre
+    como texto. Los numeros y los valores que no son texto no se tocan."""
+    if isinstance(value, str) and value.startswith(CSV_FORMULA_START):
+        return f"'{value}"
+    return value
+
+
 def measure(value) -> Optional[str]:
     if value is None:
         return None

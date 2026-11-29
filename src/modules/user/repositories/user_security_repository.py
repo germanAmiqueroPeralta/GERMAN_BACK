@@ -60,18 +60,28 @@ async def clear_mfa(user_id: UUID) -> None:
     )
 
 
-async def set_mfa_step(user_id: UUID, step: int) -> bool:
-    result = await _execute(
-        "UPDATE users SET mfa_last_step = $2 WHERE id = $1 AND (mfa_last_step IS NULL OR mfa_last_step < $2)",
-        user_id,
-        step,
-    )
+# `expected` = (mfa_last_step, cantidad de codigos de respaldo) que el llamador vio. Si se indica, la
+# actualizacion solo ocurre si el estado sigue igual (compare-and-swap): asi un mfa_token del login
+# sirve una sola vez, aun con dos peticiones simultaneas.
+_SAME_STATE = " AND mfa_last_step IS NOT DISTINCT FROM $3 AND COALESCE(cardinality(mfa_recovery_codes), 0) = $4"
+
+
+async def set_mfa_step(user_id: UUID, step: int, expected: tuple[int | None, int] | None = None) -> bool:
+    sql = "UPDATE users SET mfa_last_step = $2 WHERE id = $1 AND (mfa_last_step IS NULL OR mfa_last_step < $2)"
+    if expected is None:
+        result = await _execute(sql, user_id, step)
+    else:
+        result = await _execute(sql + _SAME_STATE, user_id, step, expected[0], expected[1])
     return result.endswith(" 1")
 
 
-async def consume_recovery_code(user_id: UUID, code_hash: str) -> bool:
+async def consume_recovery_code(user_id: UUID, code_hash: str, expected: tuple[int | None, int] | None = None) -> bool:
+    sql = "UPDATE users SET mfa_recovery_codes = array_remove(mfa_recovery_codes, $2) WHERE id = $1 AND $2 = ANY(mfa_recovery_codes)"
+    if expected is not None:
+        result = await _execute(sql + _SAME_STATE, user_id, code_hash, expected[0], expected[1])
+        return result.endswith(" 1")
     result = await _execute(
-        "UPDATE users SET mfa_recovery_codes = array_remove(mfa_recovery_codes, $2) WHERE id = $1 AND $2 = ANY(mfa_recovery_codes)",
+        sql,
         user_id,
         code_hash,
     )

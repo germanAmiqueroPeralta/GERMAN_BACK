@@ -4,10 +4,10 @@ from ....core.http.uuid_param import InvalidUUIDError, parse_uuid
 from ..services.claims_service import claimService
 
 
-async def get_claim_by_id_handler(claim_id: str):
+async def get_claim_by_id_handler(claim_id: str, scope=None):
     try:
         claim_uuid = parse_uuid(claim_id, "claim_id")
-        claim = await claimService.get_by_id(claim_uuid)
+        claim = await claimService.get_by_id(claim_uuid, scope)
 
         if claim is None:
             return error(404, "Reclamo no encontrado", ValueError(f"claim_id={claim_id}"))

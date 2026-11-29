@@ -120,7 +120,7 @@ async def login_handler(request: Request, body: LoginRequest):
             return success(
                 200,
                 "Ingresa el codigo de tu app autenticadora",
-                {"mfa_required": True, "mfa_token": create_mfa_token(str(user.id))},
+                {"mfa_required": True, "mfa_token": create_mfa_token(str(user.id), mfa.login_state(security))},
             )
 
         return await start_session(request, user, body.password)
@@ -136,7 +136,9 @@ async def mfa_login_handler(request: Request, body: MfaLoginRequest):
         if not allow_login_attempt(ip):
             return error(429, "Demasiados intentos de inicio de sesion, espera un minuto", ValueError("ip rate limit"))
         try:
-            user_id = UUID(decode_mfa_token(body.mfa_token)["sub"])
+            payload = decode_mfa_token(body.mfa_token)
+            user_id = UUID(payload["sub"])
+            expected = mfa.expected_state(payload)
         except (PyJWTError, ValueError) as err:
             return error(401, "La verificacion vencio, vuelve a ingresar tu usuario y contrasena", err)
         user = await userService.get_by_id(user_id)
@@ -145,7 +147,12 @@ async def mfa_login_handler(request: Request, body: MfaLoginRequest):
         locked_until = await userService.locked_until(user.id)
         if locked_until is not None:
             return error(429, lock_message(locked_until), ValueError("locked"))
-        if not await mfa.verify_code(user.id, body.code):
+        try:
+            valid = await mfa.verify_code(user.id, body.code, expected)
+        except mfa.MfaTokenUsedError as err:
+            await log_auth_event("MFA_FAILED", user.id, "blocked", {"reason": "mfa_token_reused"})
+            return error(401, "La verificacion ya se uso o vencio, vuelve a ingresar tu usuario y contrasena", err)
+        if not valid:
             locked_until = await userService.register_login_failure(
                 user.id, config.login_max_attempts, config.login_lock_minutes * 60
             )

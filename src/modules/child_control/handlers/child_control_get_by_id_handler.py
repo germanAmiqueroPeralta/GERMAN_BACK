@@ -4,10 +4,10 @@ from ....core.http.uuid_param import InvalidUUIDError, parse_uuid
 from ..services.child_controls_service import childControlService
 
 
-async def get_child_control_by_id_handler(child_control_id: str):
+async def get_child_control_by_id_handler(child_control_id: str, scope=None):
     try:
         child_control_uuid = parse_uuid(child_control_id, "child_control_id")
-        child_control = await childControlService.get_by_id(child_control_uuid)
+        child_control = await childControlService.get_by_id(child_control_uuid, scope)
 
         if child_control is None:
             return error(404, "Control no encontrado", ValueError(f"child_control_id={child_control_id}"))

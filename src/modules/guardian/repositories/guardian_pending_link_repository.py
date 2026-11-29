@@ -3,7 +3,8 @@ from uuid import UUID
 from ....core.db.connection import get_connection
 
 
-async def get_pending_links() -> list[dict]:
+async def get_pending_links(child_ids: list[UUID] | None = None, his_documents: list[str] | None = None) -> list[dict]:
+    """child_ids / his_documents: ninos del alcance territorial (None = sin filtro)."""
     conn = await get_connection()
 
     try:
@@ -17,6 +18,7 @@ async def get_pending_links() -> list[dict]:
             JOIN guardians g ON g.id = cg.guardian_id
             JOIN children c ON c.id = cg.child_id
             WHERE NOT cg.verified
+              AND ($1::uuid[] IS NULL OR cg.child_id = ANY($1::uuid[]))
             UNION ALL
             SELECT 'his' AS source, h.guardian_id, g.full_name, g.dni,
                    h.document_number, h.child_name, h.document_number, h.birth_date,
@@ -24,8 +26,11 @@ async def get_pending_links() -> list[dict]:
             FROM guardian_his_children h
             JOIN guardians g ON g.id = h.guardian_id
             WHERE NOT h.verified
+              AND ($2::varchar[] IS NULL OR h.document_number = ANY($2::varchar[]))
             ORDER BY requested_at
-            """
+            """,
+            child_ids,
+            his_documents,
         )
         return [dict(row) for row in rows]
 

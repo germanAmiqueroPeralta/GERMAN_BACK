@@ -79,11 +79,22 @@ class ChildFilters:
     min_birth: Optional[date] = None
     max_birth: Optional[date] = None
     documents: Optional[list[str]] = None  # restringe a estos documentos (los da la cobertura)
+    facility_ids: Optional[list[int]] = None  # alcance territorial (Id_Establecimiento); None = toda la red
+
+
+def _facility_clause(facility_ids: list[int], column: str = "p.Id_Establecimiento") -> tuple[str, list]:
+    ids = [int(f) for f in facility_ids] or [-1]
+    return f"{column} IN ({placeholders(len(ids))})", ids
 
 
 async def _where(filters: ChildFilters, today: date) -> tuple[str, list]:
     clauses = [SCOPE_WHERE]
     params: list = list(scope_birth_dates(today))
+
+    if filters.facility_ids is not None:
+        clause, ids = _facility_clause(filters.facility_ids)
+        clauses.append(clause)
+        params += ids
 
     if filters.micro_red:
         clauses.append("e.MicroRed = %s")
@@ -200,18 +211,23 @@ async def get_children_by_documents(documents: list[str]) -> dict[str, dict]:
     return result
 
 
-async def get_scope_facilities(today: date) -> list[dict]:
-    """Establecimientos que tienen ninos en el alcance (cuando aun no hay calculo de cobertura)."""
+async def get_scope_facilities(today: date, facility_ids: Optional[list[int]] = None) -> list[dict]:
+    """Establecimientos que tienen ninos en el alcance (cuando aun no hay calculo de cobertura).
+    facility_ids: alcance territorial del usuario (None = toda la red)."""
+    where, params = SCOPE_WHERE, list(scope_birth_dates(today))
+    if facility_ids is not None:
+        clause, ids = _facility_clause(facility_ids)
+        where, params = f"{where} AND {clause}", params + ids
     return await sqlserver_fetch(
         f"""
         SELECT p.Id_Establecimiento, MAX(e.Nombre_Establecimiento) AS Nombre_Establecimiento, MAX(e.MicroRed) AS MicroRed,
                COUNT(DISTINCT p.Numero_Documento_Paciente) AS children
         FROM dbo.MAESTRO_PACIENTE p
         LEFT JOIN dbo.MAESTRO_HIS_ESTABLECIMIENTO e ON e.Id_Establecimiento = p.Id_Establecimiento
-        WHERE {SCOPE_WHERE}
+        WHERE {where}
         GROUP BY p.Id_Establecimiento
         """,
-        scope_birth_dates(today),
+        tuple(params),
     )
 
 

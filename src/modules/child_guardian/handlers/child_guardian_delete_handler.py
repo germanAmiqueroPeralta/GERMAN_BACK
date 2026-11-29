@@ -4,11 +4,11 @@ from ....core.http.uuid_param import InvalidUUIDError, parse_uuid
 from ..services.child_guardians_service import childGuardianService
 
 
-async def delete_child_guardian_handler(child_id: str, guardian_id: str):
+async def delete_child_guardian_handler(child_id: str, guardian_id: str, scope=None):
     try:
         child_uuid = parse_uuid(child_id, "child_id")
         guardian_uuid = parse_uuid(guardian_id, "guardian_id")
-        result = await childGuardianService.delete(child_uuid, guardian_uuid)
+        result = await childGuardianService.delete(child_uuid, guardian_uuid, scope)
 
         if result == "not_found":
             return error(404, "Vinculo no encontrado", ValueError(f"child_id={child_id} guardian_id={guardian_id}"))

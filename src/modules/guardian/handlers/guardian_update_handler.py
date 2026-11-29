@@ -21,13 +21,13 @@ class GuardianUpdateRequest(BaseModel):
     user_id: Optional[UUID] = None
     active: Optional[bool] = None
     account_username: Optional[str] = Field(default=None, min_length=3, max_length=100)
-    account_password: Optional[str] = Field(default=None, min_length=6, max_length=100)
+    account_password: Optional[str] = Field(default=None, min_length=8, max_length=128)
 
 
-async def update_guardian_handler(guardian_id: str, body: GuardianUpdateRequest):
+async def update_guardian_handler(guardian_id: str, body: GuardianUpdateRequest, scope=None):
     try:
         guardian_uuid = parse_uuid(guardian_id, "guardian_id")
-        current = await guardianService.get_by_id(guardian_uuid)
+        current = await guardianService.get_by_id(guardian_uuid, scope)
 
         if current is None:
             return error(404, "Apoderado no encontrado", ValueError(f"guardian_id={guardian_id}"))

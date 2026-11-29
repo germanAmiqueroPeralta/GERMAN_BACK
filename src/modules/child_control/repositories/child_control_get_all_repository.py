@@ -8,7 +8,9 @@ async def get_all_child_controls(
     child_id: UUID | None,
     service_id: UUID | None,
     status: str | None,
+    child_ids: list[UUID] | None = None,
 ) -> list[ChildControl]:
+    """child_ids: ninos del alcance territorial (None = toda la red)."""
     conn = await get_connection()
 
     try:
@@ -22,11 +24,13 @@ async def get_all_child_controls(
             WHERE ($1::uuid IS NULL OR cc.child_id = $1)
               AND ($2::uuid IS NULL OR cc.service_id = $2)
               AND ($3::control_status IS NULL OR cc.status = $3::control_status)
+              AND ($4::uuid[] IS NULL OR cc.child_id = ANY($4::uuid[]))
             ORDER BY cc.child_id, cs.min_age_days, cs.group_order, cs.sort_order
             """,
             child_id,
             service_id,
             status,
+            child_ids,
         )
 
         return [ChildControl.from_row(row) for row in rows]

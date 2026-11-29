@@ -21,7 +21,7 @@ class GuardianCreateRequest(BaseModel):
     email: Optional[str] = Field(default=None, max_length=255)
     user_id: Optional[UUID] = None
     account_username: Optional[str] = Field(default=None, min_length=3, max_length=100)
-    account_password: Optional[str] = Field(default=None, min_length=6, max_length=100)
+    account_password: Optional[str] = Field(default=None, min_length=8, max_length=128)
 
 
 async def create_guardian_handler(body: GuardianCreateRequest, request: Optional[Request] = None):

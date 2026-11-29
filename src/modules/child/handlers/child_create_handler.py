@@ -8,6 +8,7 @@ from pydantic import BaseModel, Field
 
 from ....core.http.error import error
 from ....core.http.succes import success
+from ....core.security.access_error import AccessDeniedError
 from ..domain.child_domain import BirthCondition, Child, Gender
 from ..domain.child_errors import ChildValidationError
 from ..services.children_service import childService
@@ -31,7 +32,7 @@ class ChildCreateRequest(BaseModel):
     health_facility_id: UUID
 
 
-async def create_child_handler(request: Request, body: ChildCreateRequest):
+async def create_child_handler(request: Request, body: ChildCreateRequest, scope=None):
     try:
         child = Child(
             id=uuid4(),
@@ -52,8 +53,11 @@ async def create_child_handler(request: Request, body: ChildCreateRequest):
             registered_by=UUID(request.state.user["sub"]),
         )
 
-        created = await childService.create(child)
+        created = await childService.create(child, scope)
         return success(201, "Nino registrado correctamente", created.to_dict())
+
+    except AccessDeniedError as err:
+        return error(403, str(err), err)
 
     except ChildValidationError as err:
         return error(400, str(err), err)

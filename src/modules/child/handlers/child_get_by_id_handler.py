@@ -4,10 +4,10 @@ from ....core.http.uuid_param import InvalidUUIDError, parse_uuid
 from ..services.children_service import childService
 
 
-async def get_child_by_id_handler(child_id: str):
+async def get_child_by_id_handler(child_id: str, scope=None):
     try:
         child_uuid = parse_uuid(child_id, "child_id")
-        child = await childService.get_by_id(child_uuid)
+        child = await childService.get_by_id(child_uuid, scope)
 
         if child is None:
             return error(404, "Nino no encontrado", ValueError(f"child_id={child_id}"))
