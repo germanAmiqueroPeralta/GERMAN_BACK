@@ -4,7 +4,7 @@
   imágenes de ECR y parámetros /sicna/* de SSM. Irreversible: pide escribir el nombre de la pila.
 #>
 [CmdletBinding()]
-param([string]$NombrePila = 'sicna', [string]$Region = 'us-east-1', [switch]$ConservarParametros)
+param([string]$NombrePila = 'sicna', [string]$Region = 'us-east-2', [switch]$ConservarParametros)
 
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'comunes.ps1')

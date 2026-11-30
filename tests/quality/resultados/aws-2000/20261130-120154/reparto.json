@@ -1,0 +1,31 @@
+{
+  "backend-1": 10437,
+  "backend-2": 10460,
+  "backend-3": 10363,
+  "backend-4": 10478,
+  "otros": 654,
+  "total": 42392,
+  "porcentaje": {
+    "backend-1": 24.62,
+    "backend-2": 24.67,
+    "backend-3": 24.45,
+    "backend-4": 24.72,
+    "otros": 1.54
+  },
+  "instancias": {
+    "backend-1": 10437,
+    "backend-2": 10460,
+    "backend-3": 10363,
+    "backend-4": 10478
+  },
+  "p95_ms_por_instancia": {
+    "backend-1": 37531,
+    "backend-2": 35892,
+    "backend-3": 41102,
+    "backend-4": 35907
+  },
+  "nota": "Una muestra por respuesta HTTP segun la cabecera X-Instance; 'otros' = respuestas sin la cabecera (p. ej. 502/504 de CloudFront/ALB o timeouts) o de replicas no listadas en INSTANCIAS.",
+  "modo": "directo",
+  "max_vus": 2000,
+  "umbrales_ok": false
+}

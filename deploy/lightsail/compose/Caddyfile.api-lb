@@ -1,0 +1,27 @@
+# Balanceador interno frontend -> backend (red de Docker, sin puerto publicado).
+# Copia EXACTA de deploy/aws/compose/Caddyfile.api-lb (mismo diseno ya validado).
+# Las server actions de Next llaman a http://api-lb:8080/api/...; Caddy reparte en round robin entre
+# backend-1 y backend-2, saca de rotacion la replica que no responde GET /api y reintenta solo
+# cuando no pudo conectar (nunca repite una peticion que ya llego al backend).
+{
+	admin off
+	auto_https off
+	persist_config off
+}
+
+:8080 {
+	reverse_proxy backend-1:8000 backend-2:8000 {
+		lb_policy round_robin
+		lb_retries 1
+		lb_try_duration 3s
+		fail_duration 15s
+		health_uri /api
+		health_interval 10s
+		health_timeout 3s
+		health_status 200
+		# X-Forwarded-For tal como lo envia el frontend (IP real del navegador). Sin esto Caddy lo
+		# reemplazaria por la IP del frontend. El backend confia en el porque el peer (api-lb) esta en
+		# la subred de Docker declarada en TRUSTED_PROXIES.
+		header_up X-Forwarded-For {http.request.header.X-Forwarded-For}
+	}
+}

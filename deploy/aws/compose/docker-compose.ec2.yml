@@ -1,10 +1,25 @@
-# SICNA en la EC2 (Amazon Linux 2023, t3.micro). Lo arranca bin/sicna.sh, que antes escribe:
+# SICNA en la EC2 (Amazon Linux 2023; TipoInstanciaApp, por defecto m7i-flex.large). Lo arranca bin/sicna.sh,
+# que antes escribe:
 #   /opt/sicna/env/back.env     (0600) secretos y endpoints leidos de SSM /sicna/*
-#   /opt/sicna/env/compose.env  (0600) IMAGEN_BACKEND / IMAGEN_FRONTEND
+#   /opt/sicna/env/compose.env  (0600) IMAGEN_BACKEND / IMAGEN_FRONTEND / VPC_CIDR y el dimensionamiento:
+#       COMPOSE_PROFILES=rN          N = /sicna/config/replicas-backend (ReplicasBackend de CloudFormation)
+#       API_UPSTREAMS                "backend-1:8000 ... backend-N:8000" (lista de api-lb)
+#       WEB_CONCURRENCY_BACKEND      procesos de uvicorn por replica
+#       DB_POOL_MAX_SIZE_BACKEND     conexiones a PostgreSQL por proceso
+#       MEM_BACKEND / MEM_FRONTEND / MEM_API_LB   limites segun la RAM de la instancia
+#     Todos tienen valor por defecto (el de la t3.micro con 2 replicas) para que el archivo valga sin ellos.
 #
-#   ALB :3000          -> frontend   (Next.js; sus server actions llaman a http://api-lb:8080)
-#   ALB :8001 / :8002  -> backend-1 / backend-2 (grupo de destinos "api", GET /api)
-#   frontend           -> api-lb (Caddy, round robin + health check) -> backend-1 / backend-2
+#   ALB :3000            -> frontend   (Next.js; sus server actions llaman a http://api-lb:8080)
+#   ALB :8001 .. :800N   -> backend-1 .. backend-N (grupo de destinos "api", GET /api)
+#   frontend             -> api-lb (Caddy, round robin + health check) -> backend-1 .. backend-N
+#
+# Replicas: backend-1 y backend-2 siempre; backend-3..backend-6 se activan con perfiles acumulativos
+# (r3 activa backend-3; r4 activa backend-3 y backend-4; ... r6 activa las 6). Cada una tiene su
+# INSTANCE_ID (cabecera X-Instance) y su puerto 8000+k en la EC2.
+#
+# Tareas de fondo (sellado/verificacion de auditoria, cobertura HIS): las ejecuta UN solo proceso de
+# todas las replicas, el que gana el advisory lock de PostgreSQL (src/core/db/leader.py); los demas
+# reintentan cada 60 s. No hace falta marcar una replica: el lider se elige solo y cambia si se cae.
 #
 # IP real del navegador (rate limit de login y auditoria):
 #   - ALB -> backend directo (/api/*): el peer es el ALB (dentro de VPC_CIDR, de confianza) y el backend
@@ -16,8 +31,14 @@ name: sicna
 
 x-backend-env: &backend-env
   APP_ENV: production
-  WEB_CONCURRENCY: "1"
-  DB_POOL_MAX_SIZE: "10"
+  # 1 proceso por replica: m7i-flex.large tiene 2 vCPU (1 nucleo con hyperthreading). 4 replicas x 1 proceso
+  # = 4 procesos de Python que comparten 2 vCPU con Next.js: ya hay 2x de sobresuscripcion, suficiente para
+  # solapar las esperas de I/O (PostgreSQL, SQL Server). Mas procesos solo agregan cambios de contexto,
+  # memoria y conexiones a la RDS sin dar mas CPU.
+  WEB_CONCURRENCY: ${WEB_CONCURRENCY_BACKEND:-1}
+  # replicas x procesos x pool (+1 conexion del lider por proceso) < max_connections de db.t4g.micro (~85).
+  # sicna.sh lo calcula: min(15, 60 / (replicas x procesos)) -> 4 replicas: 15 (60 + 4 + migraciones).
+  DB_POOL_MAX_SIZE: ${DB_POOL_MAX_SIZE_BACKEND:-10}
   DB_PORT: "5432"
   DB_NAME: sicna
   DB_USER: sicna_app
@@ -31,7 +52,7 @@ x-backend-env: &backend-env
   # VPC_CIDR (ALB) + subred de la red de Docker (api-lb). Admite IPs y rangos CIDR.
   TRUSTED_PROXIES: 127.0.0.1,::1,${VPC_CIDR:?falta VPC_CIDR},172.28.0.0/24
   CLIENT_IP_HEADER: cloudfront-viewer-address
-  PUBLIC_REGISTRATION: "false"
+  PUBLIC_REGISTRATION: "true"  # registro publico de padres (/registro) activado para la demo
   LOGIN_MAX_ATTEMPTS: "5"
   LOGIN_LOCK_MINUTES: "15"
   LOGIN_RATE_LIMIT: "10"
@@ -48,7 +69,7 @@ x-backend: &backend
     - /tmp:size=16m,mode=1777
   security_opt: [no-new-privileges:true]
   cap_drop: [ALL]
-  mem_limit: 320m
+  mem_limit: ${MEM_BACKEND:-320m}
   networks: [sicna]
   logging:
     driver: json-file
@@ -69,9 +90,44 @@ services:
       INSTANCE_ID: backend-2
     ports: ["8002:8000"]
 
+  backend-3:
+    <<: *backend
+    profiles: [r3, r4, r5, r6]
+    environment:
+      <<: *backend-env
+      INSTANCE_ID: backend-3
+    ports: ["8003:8000"]
+
+  backend-4:
+    <<: *backend
+    profiles: [r4, r5, r6]
+    environment:
+      <<: *backend-env
+      INSTANCE_ID: backend-4
+    ports: ["8004:8000"]
+
+  backend-5:
+    <<: *backend
+    profiles: [r5, r6]
+    environment:
+      <<: *backend-env
+      INSTANCE_ID: backend-5
+    ports: ["8005:8000"]
+
+  backend-6:
+    <<: *backend
+    profiles: [r6]
+    environment:
+      <<: *backend-env
+      INSTANCE_ID: backend-6
+    ports: ["8006:8000"]
+
   api-lb:
     image: caddy:2.10.2-alpine@sha256:4c6e91c6ed0e2fa03efd5b44747b625fec79bc9cd06ac5235a779726618e530d
     restart: unless-stopped
+    environment:
+      # Replicas activas (las mismas que el perfil rN). El Caddyfile la expande en la lista de upstreams.
+      API_UPSTREAMS: ${API_UPSTREAMS:-backend-1:8000 backend-2:8000}
     volumes:
       - ./Caddyfile.api-lb:/etc/caddy/Caddyfile:ro
     read_only: true
@@ -86,7 +142,9 @@ services:
       timeout: 4s
       retries: 6
       start_period: 15s
-    mem_limit: 64m
+    mem_limit: ${MEM_API_LB:-64m}
+    # Solo las replicas que siempre existen (depender de una de un perfil inactivo seria un error);
+    # api-lb no necesita esperar a las demas: su health check las saca de rotacion hasta que respondan.
     depends_on: [backend-1, backend-2]
     networks:
       sicna:
@@ -101,13 +159,13 @@ services:
     environment:
       NODE_ENV: production
       API_BACKEND_URL: http://api-lb:8080
-      PUBLIC_REGISTRATION: "false"
+      PUBLIC_REGISTRATION: "true"  # registro publico de padres (/registro) activado para la demo
       # A Next solo se llega por ALB <- CloudFront (SG con la lista de prefijos de CloudFront).
       CLIENT_IP_HEADER: cloudfront-viewer-address
     ports: ["3000:3000"]
     security_opt: [no-new-privileges:true]
     cap_drop: [ALL]
-    mem_limit: 384m
+    mem_limit: ${MEM_FRONTEND:-384m}
     depends_on:
       api-lb: { condition: service_healthy }
     networks: [sicna]
@@ -124,5 +182,6 @@ networks:
           ip_range: 172.28.0.128/25
 
 volumes:
-  # Evidencias de reclamos (UPLOAD_DIR) compartidas por las dos replicas.
+  # Evidencias de reclamos (UPLOAD_DIR) compartidas por todas las replicas. Vive SOLO en el disco de la EC2:
+  # si la EC2 se reemplaza (p. ej. al cambiar TipoInstanciaApp) se pierde (aceptable en la demo).
   evidencias:

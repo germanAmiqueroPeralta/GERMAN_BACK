@@ -1,7 +1,8 @@
 AWSTemplateFormatVersion: "2010-09-09"
 Description: >-
-  SICNA - despliegue economico de demostracion (us-east-1): VPC sin NAT, 1 EC2 t3.micro con Docker
-  Compose (frontend + backend-1 + backend-2 + balanceador interno), ALB restringido a CloudFront,
+  SICNA - despliegue economico de demostracion (us-east-2, región de origen de la cuenta): VPC sin NAT, 1 EC2
+  (TipoInstanciaApp, por defecto m7i-flex.large) con Docker Compose (frontend + backend-1..backend-N, N = ReplicasBackend,
+  + balanceador interno), ALB restringido a CloudFront,
   CloudFront con HTTPS *.cloudfront.net, RDS PostgreSQL y RDS SQL Server Express (HIS de prueba,
   solo lectura para la app). Los secretos viven en SSM Parameter Store (SecureString) y los crea
   scripts/desplegar.ps1 antes de esta pila; ningun parametro ni salida contiene secretos.
@@ -12,7 +13,7 @@ Metadata:
       - Label: { default: General }
         Parameters: [NombreProyecto, PrefijoSsm, CidrVpc]
       - Label: { default: Computo e imagenes }
-        Parameters: [TipoInstancia, AmiId, ImagenBackend, ImagenFrontend, VersionCompose]
+        Parameters: [TipoInstanciaApp, ReplicasBackend, AmiId, ImagenBackend, ImagenFrontend, VersionCompose]
       - Label: { default: Bases de datos }
         Parameters: [ClaseRdsPostgres, VersionPostgres, ClaseRdsSqlServer, VersionSqlServer, VersionMayorSqlServer, CifrarSqlServer]
       - Label: { default: Borde (CloudFront y ALB) }
@@ -34,10 +35,23 @@ Parameters:
     Default: 10.20.0.0/16
     AllowedPattern: "^10\\.[0-9]{1,3}\\.0\\.0/16$"
     Description: Rango /16 de la VPC (se parte en 4 subredes /24).
-  TipoInstancia:
+  TipoInstanciaApp:
     Type: String
-    Default: t3.micro
-    AllowedValues: [t3.micro, t3.small]
+    Default: m7i-flex.large
+    # Solo tipos x86_64 (el AMI es x86_64) que el plan gratuito de la cuenta permite lanzar en us-east-2
+    # (verificado con: aws ec2 describe-instance-types --filters Name=free-tier-eligible,Values=true).
+    # t4g/t9g son arm64 y no sirven con estas imagenes linux/amd64.
+    AllowedValues: [t3.micro, t3.small, t8i.micro, t8i.small, c7i-flex.large, m7i-flex.large]
+    Description: >-
+      Tipo de la EC2 de la aplicacion. m7i-flex.large (2 vCPU, 8 GB) para la demo con 4 replicas;
+      t3.micro (1 GB) solo admite 2 replicas. Cambiarlo REEMPLAZA la EC2 (ver README, Escalado).
+  ReplicasBackend:
+    Type: Number
+    Default: 4
+    AllowedValues: [2, 3, 4, 5, 6]
+    Description: >-
+      Replicas del backend (backend-1..backend-N, puertos 8001..800N de la EC2). Va al grupo de destinos
+      del ALB, al grupo de seguridad y a SSM (config/replicas-backend), de donde lo lee sicna.sh.
   AmiId:
     Type: AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>
     Default: /aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64
@@ -98,8 +112,28 @@ Parameters:
     AllowedPattern: "^[A-Za-z0-9_-]+$"
     Description: Valor de la cabecera X-Origin-Verify que CloudFront envia al ALB (lo genera desplegar.ps1 y lo guarda en SSM).
 
+Mappings:
+  # Ultimo puerto publicado en la EC2 segun la cantidad de replicas (backend-k -> 8000+k).
+  PuertosReplicas:
+    "2": { PuertoFinal: 8002 }
+    "3": { PuertoFinal: 8003 }
+    "4": { PuertoFinal: 8004 }
+    "5": { PuertoFinal: 8005 }
+    "6": { PuertoFinal: 8006 }
+
 Conditions:
   CifrarSqlServerCond: !Equals [!Ref CifrarSqlServer, "true"]
+  # CreditSpecification solo es valida en instancias T (rafaga); en c7i-flex/m7i-flex RunInstances la rechaza.
+  EsInstanciaRafaga: !Or
+    - !Equals [!Ref TipoInstanciaApp, t3.micro]
+    - !Equals [!Ref TipoInstanciaApp, t3.small]
+    - !Equals [!Ref TipoInstanciaApp, t8i.micro]
+    - !Equals [!Ref TipoInstanciaApp, t8i.small]
+  # Replica k presente si ReplicasBackend >= k (backend-1 y backend-2 siempre existen).
+  Replica3: !Not [!Equals [!Ref ReplicasBackend, 2]]
+  Replica4: !And [!Condition Replica3, !Not [!Equals [!Ref ReplicasBackend, 3]]]
+  Replica5: !And [!Condition Replica4, !Not [!Equals [!Ref ReplicasBackend, 4]]]
+  Replica6: !Equals [!Ref ReplicasBackend, 6]
 
 Resources:
   # ---------------------------------------------------------------- Red (sin NAT Gateway)
@@ -227,9 +261,9 @@ Resources:
           Description: frontend desde el ALB
         - IpProtocol: tcp
           FromPort: 8001
-          ToPort: 8002
+          ToPort: !FindInMap [PuertosReplicas, !Ref ReplicasBackend, PuertoFinal]
           SourceSecurityGroupId: !Ref SgAlb
-          Description: backend-1 y backend-2 desde el ALB
+          Description: backend-1..backend-N desde el ALB
       Tags:
         - { Key: Name, Value: !Sub "${NombreProyecto}-sg-ec2" }
         - { Key: Proyecto, Value: !Ref NombreProyecto }
@@ -497,6 +531,14 @@ Resources:
       Value: !Ref ImagenFrontend
       Description: Imagen de srs-front que corre la EC2
 
+  ParamReplicasBackend:
+    Type: AWS::SSM::Parameter
+    Properties:
+      Name: !Sub "${PrefijoSsm}/config/replicas-backend"
+      Type: String
+      Value: !Ref ReplicasBackend
+      Description: Replicas del backend que levanta sicna.sh (perfil de compose rN y lista de api-lb)
+
   # ---------------------------------------------------------------- EC2 (Docker Compose)
   RolEc2:
     Type: AWS::IAM::Role
@@ -530,6 +572,12 @@ Resources:
                 Effect: Allow
                 Action: [s3:GetObject]
                 Resource: !Sub "${BucketRespaldos.Arn}/deploy/*"
+              # Generador temporal de la prueba de carga (k6), que usa este mismo perfil: lee su script y
+              # sube los resultados. En la cuenta del plan gratuito un rol creado aparte no se registraba en SSM.
+              - Sid: PruebaDeCargaK6
+                Effect: Allow
+                Action: [s3:GetObject, s3:PutObject]
+                Resource: !Sub "${BucketRespaldos.Arn}/carga/*"
               - Sid: ListarArchivosDespliegue
                 Effect: Allow
                 Action: [s3:ListBucket]
@@ -553,9 +601,12 @@ Resources:
           # 1 salto: los contenedores no alcanzan IMDS (no pueden tomar las credenciales del rol).
           HttpPutResponseHopLimit: 1
           HttpEndpoint: enabled
-        CreditSpecification:
-          # standard: sin cargos por creditos de CPU (la instancia se ralentiza en vez de cobrar).
-          CpuCredits: standard
+        # standard: sin cargos por creditos de CPU (la instancia T se ralentiza en vez de cobrar). Las
+        # *-flex no usan creditos (base 40 % de CPU con picos al 100 %) y no admiten esta propiedad.
+        CreditSpecification: !If
+          - EsInstanciaRafaga
+          - { CpuCredits: standard }
+          - !Ref AWS::NoValue
         BlockDeviceMappings:
           - DeviceName: /dev/xvda
             Ebs:
@@ -581,7 +632,7 @@ Resources:
             CONF
             chmod 644 /etc/sicna.conf
 
-            # 2 GB de swap (t3.micro tiene 1 GB de RAM)
+            # 2 GB de swap (imprescindible en t3.micro con 1 GB; en m7i-flex.large con 8 GB es solo un respaldo)
             if [ ! -f /swapfile ]; then
               dd if=/dev/zero of=/swapfile bs=1M count=2048 status=none
               chmod 600 /swapfile
@@ -632,7 +683,7 @@ Resources:
     Type: AWS::EC2::Instance
     Properties:
       ImageId: !Ref AmiId
-      InstanceType: !Ref TipoInstancia
+      InstanceType: !Ref TipoInstanciaApp
       IamInstanceProfile: !Ref PerfilEc2
       LaunchTemplate:
         LaunchTemplateId: !Ref PlantillaEc2
@@ -645,7 +696,7 @@ Resources:
       Tags:
         - { Key: Name, Value: !Sub "${NombreProyecto}-app" }
         - { Key: Proyecto, Value: !Ref NombreProyecto }
-    DependsOn: [RutaInternet, ParamDbHost, ParamMssqlHost, ParamVpcCidr, ParamImagenBackend, ParamImagenFrontend]
+    DependsOn: [RutaInternet, ParamDbHost, ParamMssqlHost, ParamVpcCidr, ParamImagenBackend, ParamImagenFrontend, ParamReplicasBackend]
 
   # ---------------------------------------------------------------- ALB
   Alb:
@@ -707,9 +758,14 @@ Resources:
       TargetGroupAttributes:
         - { Key: deregistration_delay.timeout_seconds, Value: "30" }
         - { Key: load_balancing.algorithm.type, Value: round_robin }
+      # Un destino por replica: el ALB reparte en round robin entre los puertos 8001..800N de la misma EC2.
       Targets:
         - { Id: !Ref InstanciaEc2, Port: 8001 }
         - { Id: !Ref InstanciaEc2, Port: 8002 }
+        - !If [Replica3, { Id: !Ref InstanciaEc2, Port: 8003 }, !Ref AWS::NoValue]
+        - !If [Replica4, { Id: !Ref InstanciaEc2, Port: 8004 }, !Ref AWS::NoValue]
+        - !If [Replica5, { Id: !Ref InstanciaEc2, Port: 8005 }, !Ref AWS::NoValue]
+        - !If [Replica6, { Id: !Ref InstanciaEc2, Port: 8006 }, !Ref AWS::NoValue]
       Tags:
         - { Key: Proyecto, Value: !Ref NombreProyecto }
 
@@ -817,7 +873,7 @@ Outputs:
     Description: DNS del ALB (origen de CloudFront; directo responde 403)
     Value: !GetAtt Alb.DNSName
   GrupoDestinosApi:
-    Description: ARN del grupo de destinos de la API (backend-1 y backend-2)
+    Description: ARN del grupo de destinos de la API (backend-1..backend-N)
     Value: !Ref GrupoDestinosApi
   GrupoDestinosFrontend:
     Description: ARN del grupo de destinos del frontend
@@ -825,6 +881,12 @@ Outputs:
   IdInstancia:
     Description: Id de la EC2 (SSM Session Manager / Run Command)
     Value: !Ref InstanciaEc2
+  TipoInstanciaApp:
+    Description: Tipo de la EC2 de la aplicacion
+    Value: !Ref TipoInstanciaApp
+  ReplicasBackend:
+    Description: Replicas del backend (backend-1..backend-N)
+    Value: !Ref ReplicasBackend
   EndpointPostgres:
     Description: Endpoint de la RDS PostgreSQL (DB_HOST)
     Value: !GetAtt RdsPostgres.Endpoint.Address

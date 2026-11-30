@@ -1,0 +1,197 @@
+# SICNA en una instancia de Amazon Lightsail (Ubuntu 24.04, 4 GB + 2 GB de swap).
+# Lo arranca bin/sicna.sh. desplegar.ps1 copia por SSH (scp) los archivos de entorno 0600:
+#   /opt/sicna/env/back.env     JWT_SECRET, AUDIT_CHAIN_KEY, MFA_ENCRYPTION_KEY, DB_HOST, DB_PASSWORD, MSSQL_PASSWORD
+#   /opt/sicna/env/compose.env  IMAGEN_BACKEND, IMAGEN_FRONTEND, SICNA_HOST_PUBLICO (dominio xxxx.cloudfront.net)
+#   /opt/sicna/env/mssql.env    MSSQL_SA_PASSWORD (solo el contenedor sqlserver y las tareas de administrador)
+#   /opt/sicna/env/admin.env    DB_ADMIN_USER / DB_ADMIN_PASSWORD (solo migraciones; las replicas NO lo reciben)
+#
+#   navegador --HTTPS--> distribucion Lightsail (CloudFront) --HTTP:80--> borde (Caddy, unico puerto publicado)
+#     borde: /api y /api/*  -> backend-1 / backend-2 (round robin, health check GET /api)
+#            resto          -> frontend (Next.js; sus server actions llaman a http://api-lb:8080)
+#   frontend -> api-lb (MISMO Caddyfile que en AWS/EC2) -> backend-1 / backend-2
+#   backends -> PostgreSQL administrado de Lightsail (privado, TLS) y -> sqlserver (SQL Server 2025 Express,
+#               BDHIS_PRUEBA restaurada) con el login de solo lectura sicna_his_ro (Principio I).
+#
+# IP real del navegador: el borde responde 403 a todo par TCP que no sea de CloudFront, solo cree en
+# X-Forwarded-For si la conexion viene de un rango CLOUDFRONT_ORIGIN_FACING (rangos/*.caddy, se generan
+# al desplegar) y reenvia UN solo valor ({client_ip}). Frontend: ultima entrada de X-Forwarded-For (CLIENT_IP_HEADER vacio). Backend: confia en
+# la subred fija de Docker 172.28.0.0/24 (borde y api-lb).
+#
+# La simulacion local (local/simular.ps1) usa este MISMO archivo mas local/docker-compose.simulacion.yml.
+name: sicna
+
+x-backend-env: &backend-env
+  APP_ENV: production
+  WEB_CONCURRENCY: "1"
+  DB_POOL_MAX_SIZE: "10"
+  DB_PORT: "5432"
+  DB_NAME: sicna
+  DB_USER: sicna_app
+  DB_SSLMODE: require
+  MSSQL_HOST: sqlserver
+  MSSQL_PORT: "1433"
+  MSSQL_DB: BDHIS_PRUEBA
+  MSSQL_USER: sicna_his_ro
+  MSSQL_ENCRYPTION: require
+  HIS_NETWORKS: HUAMANGA
+  UPLOAD_DIR: /app/uploads
+  # Subred fija de la red de Docker (borde y api-lb). Admite IPs y rangos CIDR.
+  TRUSTED_PROXIES: 127.0.0.1,::1,172.28.0.0/24
+  # Sin cabecera especial: el borde ya entrega X-Forwarded-For con un solo valor confiable.
+  CLIENT_IP_HEADER: ""
+  PUBLIC_REGISTRATION: "false"
+  LOGIN_MAX_ATTEMPTS: "5"
+  LOGIN_LOCK_MINUTES: "15"
+  LOGIN_RATE_LIMIT: "10"
+
+x-logging: &logging
+  driver: json-file
+  options: { max-size: 10m, max-file: "3" }
+
+x-backend: &backend
+  image: ${IMAGEN_BACKEND:?falta IMAGEN_BACKEND}
+  restart: unless-stopped
+  env_file:
+    - ${SICNA_ENV_DIR:-/opt/sicna/env}/back.env
+  volumes:
+    - evidencias:/app/uploads
+  read_only: true
+  tmpfs:
+    - /tmp:size=16m,mode=1777
+  security_opt: [no-new-privileges:true]
+  cap_drop: [ALL]
+  mem_limit: 320m
+  networks: [sicna]
+  logging: *logging
+
+services:
+  sqlserver:
+    # SQL Server 2025 Express (gratis, limite 10 GB por base). Fijada por digest (Principio IV).
+    image: mcr.microsoft.com/mssql/server:2025-latest@sha256:05644dad1266ca3d445d1e8f6d2ebb9a6a03df9a39376e0f7b48917356dca9d9
+    restart: unless-stopped
+    environment:
+      ACCEPT_EULA: "Y"
+      MSSQL_PID: Express
+      # Memoria maxima del motor; el contenedor tiene 2 GB (SQL Server exige al menos 2000 MB).
+      MSSQL_MEMORY_LIMIT_MB: "1536"
+      MSSQL_AGENT_ENABLED: "false"
+    env_file:
+      - ${SICNA_ENV_DIR:-/opt/sicna/env}/mssql.env
+    volumes:
+      - mssql-datos:/var/opt/mssql
+      # El .bak de BDHIS_PRUEBA que sube desplegar.ps1 (solo lectura).
+      - ${SICNA_DIR_CARGA:-/opt/sicna/carga}:/carga:ro
+    security_opt: [no-new-privileges:true]
+    mem_limit: 2g
+    healthcheck:
+      # SQLCMDPASSWORD evita que la contrasena aparezca en la linea de comandos.
+      test: ["CMD-SHELL", "SQLCMDPASSWORD=\"$$MSSQL_SA_PASSWORD\" /opt/mssql-tools18/bin/sqlcmd -C -S localhost -U sa -b -Q 'SET NOCOUNT ON; SELECT 1' -o /dev/null"]
+      interval: 15s
+      timeout: 10s
+      retries: 10
+      start_period: 60s
+    networks:
+      sicna:
+        ipv4_address: 172.28.0.12
+    logging: *logging
+
+  backend-1:
+    <<: *backend
+    environment:
+      <<: *backend-env
+      INSTANCE_ID: backend-1
+
+  backend-2:
+    <<: *backend
+    environment:
+      <<: *backend-env
+      INSTANCE_ID: backend-2
+
+  api-lb:
+    image: caddy:2.10.2-alpine@sha256:4c6e91c6ed0e2fa03efd5b44747b625fec79bc9cd06ac5235a779726618e530d
+    restart: unless-stopped
+    volumes:
+      - ./Caddyfile.api-lb:/etc/caddy/Caddyfile:ro
+    read_only: true
+    tmpfs: [/data, /config]
+    security_opt: [no-new-privileges:true]
+    cap_drop: [ALL]
+    # El binario de caddy trae la capacidad de archivo cap_net_bind_service: sin ella no arranca con cap_drop ALL.
+    cap_add: [NET_BIND_SERVICE]
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/api"]
+      interval: 10s
+      timeout: 4s
+      retries: 6
+      start_period: 15s
+    mem_limit: 64m
+    depends_on: [backend-1, backend-2]
+    networks:
+      sicna:
+        ipv4_address: 172.28.0.10
+    logging: *logging
+
+  frontend:
+    image: ${IMAGEN_FRONTEND:?falta IMAGEN_FRONTEND}
+    restart: unless-stopped
+    environment:
+      NODE_ENV: production
+      API_BACKEND_URL: http://api-lb:8080
+      PUBLIC_REGISTRATION: "false"
+      # Vacio: Next toma la ULTIMA entrada de X-Forwarded-For, que el borde fija con un solo valor.
+      CLIENT_IP_HEADER: ""
+    security_opt: [no-new-privileges:true]
+    cap_drop: [ALL]
+    mem_limit: 384m
+    depends_on:
+      api-lb: { condition: service_healthy }
+    networks: [sicna]
+    logging: *logging
+
+  borde:
+    image: caddy:2.10.2-alpine@sha256:4c6e91c6ed0e2fa03efd5b44747b625fec79bc9cd06ac5235a779726618e530d
+    restart: unless-stopped
+    environment:
+      # Dominio publico de la distribucion (xxxx.cloudfront.net): X-Forwarded-Host para Next y redireccion a HTTPS.
+      SICNA_HOST_PUBLICO: ${SICNA_HOST_PUBLICO:?falta SICNA_HOST_PUBLICO}
+    volumes:
+      - ./Caddyfile.borde:/etc/caddy/Caddyfile:ro
+      # proxies-confiables.caddy y solo-cloudfront.caddy: rangos CLOUDFRONT_ORIGIN_FACING de
+      # https://ip-ranges.amazonaws.com/ip-ranges.json (los genera desplegar.ps1 en cada despliegue).
+      - ${SICNA_DIR_RANGOS:-./rangos}:/etc/caddy/rangos:ro
+    read_only: true
+    tmpfs: [/data, /config]
+    security_opt: [no-new-privileges:true]
+    cap_drop: [ALL]
+    cap_add: [NET_BIND_SERVICE]
+    ports:
+      # Unico puerto publicado de la instancia (el firewall de Lightsail abre 80; 443 cerrado).
+      - "${SICNA_PUERTO_BORDE:-80}:80"
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:80/api"]
+      interval: 10s
+      timeout: 4s
+      retries: 6
+      start_period: 15s
+    mem_limit: 64m
+    depends_on:
+      frontend: { condition: service_started }
+      api-lb: { condition: service_healthy }
+    networks:
+      sicna:
+        ipv4_address: 172.28.0.11
+    logging: *logging
+
+networks:
+  sicna:
+    ipam:
+      config:
+        - subnet: 172.28.0.0/24
+          # IPs dinamicas solo en .128-.255: las fijas (.10 api-lb, .11 borde, .12 sqlserver, .20 simulacion) no se reasignan.
+          ip_range: 172.28.0.128/25
+
+volumes:
+  # Evidencias de reclamos (UPLOAD_DIR) compartidas por las dos replicas.
+  evidencias:
+  # Archivos de datos de SQL Server (BDHIS_PRUEBA restaurada).
+  mssql-datos:

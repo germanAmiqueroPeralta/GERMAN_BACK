@@ -3,7 +3,7 @@
   Enciende las dos RDS y luego la EC2 de SICNA; los contenedores arrancan solos (restart: unless-stopped).
 #>
 [CmdletBinding()]
-param([string]$NombrePila = 'sicna', [string]$Region = 'us-east-1')
+param([string]$NombrePila = 'sicna', [string]$Region = 'us-east-2')
 
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'comunes.ps1')

@@ -1,0 +1,65 @@
+# Simulacion local de la instancia de Lightsail (la usa local/simular.ps1) SIN tocar AWS.
+# Se combina con ../compose/docker-compose.lightsail.yml (el MISMO archivo que corre en la instancia):
+#
+#   curl / navegador -> cdn (Caddy: hace de la distribucion de Lightsail / CloudFront)
+#                         https://localhost:<SIM_PUERTO_HTTPS>  TLS con CA interna de Caddy
+#                         http://localhost:<SIM_PUERTO_HTTP>    visitante por HTTP (el borde redirige a HTTPS)
+#                       Agrega la IP del visitante al FINAL de X-Forwarded-For, como CloudFront.
+#                       (Solo para pruebas: X-Sim-Ip-Visitante reemplaza la IP del visitante.)
+#                    -> borde:80 (Caddyfile.borde real; confia solo en la IP fija del cdn 172.28.0.20)
+#   "Acceso directo a la IP estatica" = borde publicado en 127.0.0.1:<SICNA_PUERTO_BORDE> -> 403.
+#   postgres: contenedor con TLS en lugar de la base administrada sicna-pg (DB_HOST=postgres en back.env).
+#   sqlserver: el MISMO contenedor SQL Server 2025 Express, con BDHIS_PRUEBA restaurada de un respaldo nuevo.
+name: sicna-lightsail-sim
+
+services:
+  postgres:
+    image: postgres:18.1-trixie@sha256:1090bc3a8ccfb0b55f78a494d76f8d603434f7e4553543d6e807bc7bd6bbd17f
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: sicna
+      # Dueno del esquema, como el usuario maestro de sicna-pg (DB_ADMIN_USER).
+      POSTGRES_USER: sicna_owner
+    env_file:
+      - ${SICNA_ENV_DIR}/postgres.env
+    # TLS con el certificado snakeoil de la imagen: DB_SSLMODE=require como contra la base administrada.
+    command: [postgres, -c, ssl=on, -c, ssl_cert_file=/etc/ssl/certs/ssl-cert-snakeoil.pem, -c, ssl_key_file=/etc/ssl/private/ssl-cert-snakeoil.key]
+    volumes:
+      - pgdata:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U sicna_owner -d sicna"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    mem_limit: 512m
+    networks: [sicna]
+
+  backend-1:
+    depends_on:
+      postgres: { condition: service_healthy }
+
+  backend-2:
+    depends_on:
+      postgres: { condition: service_healthy }
+
+  cdn:
+    image: caddy:2.10.2-alpine@sha256:4c6e91c6ed0e2fa03efd5b44747b625fec79bc9cd06ac5235a779726618e530d
+    restart: unless-stopped
+    volumes:
+      - ../local/Caddyfile.cdn:/etc/caddy/Caddyfile:ro
+      - caddy-cdn:/data
+    tmpfs: [/config]
+    security_opt: [no-new-privileges:true]
+    cap_drop: [ALL]
+    cap_add: [NET_BIND_SERVICE]
+    ports:
+      - "127.0.0.1:${SIM_PUERTO_HTTPS:-18443}:8443"
+      - "127.0.0.1:${SIM_PUERTO_HTTP:-18088}:8088"
+    depends_on: [borde]
+    networks:
+      sicna:
+        ipv4_address: 172.28.0.20
+
+volumes:
+  pgdata:
+  caddy-cdn:

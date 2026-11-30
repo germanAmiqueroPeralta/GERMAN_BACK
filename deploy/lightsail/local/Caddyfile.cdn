@@ -1,0 +1,38 @@
+# Hace de la distribucion de Lightsail (CloudFront) en la simulacion local. NO se despliega.
+# Como CloudFront: HTTPS hacia el visitante, HTTP hacia el origen (borde:80), reenvia Host, cookies y
+# query strings, y AGREGA la IP del visitante al final de X-Forwarded-For (lo que mande el visitante queda
+# a la izquierda). Envia CloudFront-Forwarded-Proto con el protocolo del visitante.
+{
+	admin off
+	persist_config off
+	auto_https disable_redirects
+	skip_install_trust
+}
+
+(origen) {
+	# IP del visitante: la real (peer TCP) o, solo para las pruebas, X-Sim-Ip-Visitante.
+	map {http.request.header.X-Sim-Ip-Visitante} {sim_visitante} {
+		"" {remote_host}
+		default {http.request.header.X-Sim-Ip-Visitante}
+	}
+	map {http.request.header.X-Forwarded-For} {sim_xff_previo} {
+		"" ""
+		default "{http.request.header.X-Forwarded-For}, "
+	}
+	reverse_proxy borde:80 {
+		header_up X-Forwarded-For {sim_xff_previo}{sim_visitante}
+		header_up CloudFront-Forwarded-Proto {args[0]}
+		header_up -X-Sim-Ip-Visitante
+		header_up -X-Forwarded-Host
+		header_up -X-Forwarded-Proto
+	}
+}
+
+https://localhost:8443 {
+	tls internal
+	import origen https
+}
+
+http://:8088 {
+	import origen http
+}

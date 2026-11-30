@@ -18,16 +18,28 @@
   .\desplegar.ps1
   .\desplegar.ps1 -OmitirHis            # sin restaurar BDHIS_PRUEBA
   .\desplegar.ps1 -RehacerRespaldoHis   # vuelve a generar y subir el .bak (la RDS solo restaura si la base no existe)
+  .\desplegar.ps1 -SoloPlan                                          # m7i-flex.large con 4 réplicas (por defecto)
+  .\desplegar.ps1 -TipoInstanciaApp t3.micro -ReplicasBackend 2 -SoloPlan   # volver a la configuración mínima
 #>
 [CmdletBinding()]
 param(
     [string]$NombrePila = 'sicna',
-    [string]$Region = 'us-east-1',
+    [string]$Region = 'us-east-2',
+    # Tipo de la EC2 de la aplicación (tipos x86_64 del plan gratuito; ver $TiposInstanciaApp en comunes.ps1).
+    # Cambiarlo REEMPLAZA la EC2 (se pierde el volumen de evidencias; las RDS no se tocan).
+    [ValidateSet('t3.micro', 't3.small', 't8i.micro', 't8i.small', 'c7i-flex.large', 'm7i-flex.large')]
+    [string]$TipoInstanciaApp = 'm7i-flex.large',
+    # Réplicas del backend (backend-1..backend-N): ALB, api-lb y docker compose.
+    [ValidateRange(2, 6)][int]$ReplicasBackend = 4,
     [string]$InstanciaSqlLocal = '.',
     [string]$BaseHis = 'BDHIS_PRUEBA',
     [switch]$OmitirHis,
     [switch]$RehacerRespaldoHis,
-    [switch]$OmitirImagenes
+    [switch]$OmitirImagenes,
+    # Muestra recursos y costos y termina sin crear nada.
+    [switch]$SoloPlan,
+    # Obligatorio para crear: la persona ya aceptó el plan (no hay pregunta interactiva).
+    [switch]$Confirmado
 )
 
 $ErrorActionPreference = 'Stop'
@@ -35,6 +47,9 @@ $ErrorActionPreference = 'Stop'
 Set-Contexto -NombrePila $NombrePila -Region $Region
 
 $inicio = Get-Date
+$maxReplicas = $script:TiposInstanciaApp[$TipoInstanciaApp].MaxReplicas
+if ($ReplicasBackend -gt $maxReplicas) { throw "$TipoInstanciaApp ($($script:TiposInstanciaApp[$TipoInstanciaApp].Ram)) admite hasta $maxReplicas réplicas; pediste $ReplicasBackend." }
+$replicasTxt = (1..$ReplicasBackend | ForEach-Object { "backend-$_" }) -join ', '
 
 # ------------------------------------------------------------------ 1. Requisitos
 Write-Paso '1/8 Verificando requisitos'
@@ -64,24 +79,43 @@ if (-not $OmitirHis) {
 }
 
 # ------------------------------------------------------------------ 2. Plan y confirmación
-Write-Paso '2/8 Recursos que se crearán en la cuenta (región us-east-1)'
+Write-Paso "2/8 Recursos que se crearán en la cuenta (región $Region)"
 @(
     "Pila CloudFormation '$NombrePila' con:",
     '  - VPC 10.20.0.0/16: 2 subredes públicas + 2 privadas (2 zonas), Internet Gateway, SIN NAT Gateway',
-    '  - EC2 t3.micro Amazon Linux 2023 (Docker Compose: frontend, backend-1, backend-2, api-lb), sin SSH (SSM)',
-    '  - Application Load Balancer público (solo acepta a CloudFront) + 2 grupos de destinos',
+    "  - EC2 $TipoInstanciaApp ($($script:TiposInstanciaApp[$TipoInstanciaApp].Vcpu) vCPU, $($script:TiposInstanciaApp[$TipoInstanciaApp].Ram)) Amazon Linux 2023, sin SSH (SSM)",
+    "    Docker Compose: frontend, api-lb y $ReplicasBackend réplicas del backend ($replicasTxt; 1 proceso c/u)",
+    "  - Application Load Balancer público (solo acepta a CloudFront) + 2 grupos de destinos (api: puertos 8001-$(8000 + $ReplicasBackend))",
     '  - CloudFront con HTTPS https://xxxx.cloudfront.net',
     '  - RDS PostgreSQL db.t4g.micro (20 GB gp3, privada) y RDS SQL Server Express db.t3.micro (20 GB gp3, privada)',
     '  - Bucket S3 de respaldos, 2 repositorios ECR (sicna-back, sicna-front), roles IAM, parámetros SSM'
 ) | ForEach-Object { Write-Info $_ }
-$costos = Get-EstimacionCostos
+
+# Pila existente: qué cambia en la EC2 (solo lectura).
+$pilaActual = Invoke-Aws -Argumentos @('cloudformation', 'describe-stacks', '--stack-name', $NombrePila, '--query', 'Stacks[0].Parameters') -Json -PermitirFallo
+if ($pilaActual) {
+    $tipoActual = ($pilaActual | Where-Object { $_.ParameterKey -in @('TipoInstanciaApp', 'TipoInstancia') } | Select-Object -First 1).ParameterValue
+    $repActual = ($pilaActual | Where-Object { $_.ParameterKey -eq 'ReplicasBackend' } | Select-Object -First 1).ParameterValue
+    if (-not $repActual) { $repActual = '2' }
+    Write-Info "Pila actual: EC2 $tipoActual con $repActual réplicas  ->  nueva: EC2 $TipoInstanciaApp con $ReplicasBackend réplicas"
+    if ($tipoActual -ne $TipoInstanciaApp -or -not ($pilaActual | Where-Object { $_.ParameterKey -eq 'TipoInstanciaApp' })) {
+        Write-Aviso 'La EC2 se REEMPLAZA (cambia el tipo y/o la plantilla de lanzamiento): instancia y disco nuevos.'
+        Write-Aviso '  Se conservan las RDS (PostgreSQL y BDHIS_PRUEBA), SSM, ECR, S3, ALB y CloudFront (misma URL).'
+        Write-Aviso '  Se pierde el volumen Docker de evidencias de reclamos (archivos adjuntos) de la EC2 actual.'
+        Write-Aviso '  La API no responde desde que CloudFormation cambia los destinos del ALB hasta que termina el paso 7 (~10-15 min).'
+    } elseif ([string]$repActual -ne [string]$ReplicasBackend) {
+        Write-Info 'Misma EC2: solo cambian el grupo de destinos, el grupo de seguridad y el parámetro SSM de réplicas.'
+    }
+}
+$costos = Get-EstimacionCostos -TipoInstancia $TipoInstanciaApp
 Write-Host ''
 $costos | Format-Table @{ Label = 'Recurso'; Expression = { $_.Recurso } }, @{ Label = 'USD/mes (aprox.)'; Expression = { '{0,8:N2}' -f $_.UsdMes }; Align = 'Right' } -AutoSize | Out-String | Write-Host
 $total = ($costos | Measure-Object -Property UsdMes -Sum).Sum
 Write-Host ("  Total estimado: ~US$ {0:N0} al mes encendido 24/7 (~US$ {1:N2} por día)." -f $total, ($total / 30)) -ForegroundColor Yellow
 Write-Info 'Se descuenta de los créditos del plan gratuito. Apagado (apagar.ps1) sigue costando ~US$ 1 por día (ALB, IPv4, discos).'
 Write-Info 'Precios on-demand aproximados; verifica en https://calculator.aws/ y configura un presupuesto (ver README).'
-if (-not (Read-Confirmacion '¿Crear/actualizar estos recursos ahora?')) { Write-Aviso 'Cancelado: no se creó nada.'; return }
+if ($SoloPlan) { Write-Ok 'Solo plan: no se creó ni cambió nada.'; return }
+if (-not $Confirmado) { Write-Aviso 'Falta -Confirmado: no se creó nada. Revisa el plan (-SoloPlan) y vuelve a ejecutar con -Confirmado.'; exit 2 }
 
 # ------------------------------------------------------------------ 3. Secretos en SSM
 Write-Paso '3/8 Secretos en SSM Parameter Store (SecureString; los existentes no se cambian)'
@@ -146,6 +180,8 @@ $parametros = @(
     @{ ParameterKey = 'PrefijoSsm'; ParameterValue = $script:PrefijoSsm },
     @{ ParameterKey = 'ImagenBackend'; ParameterValue = $imagenBack },
     @{ ParameterKey = 'ImagenFrontend'; ParameterValue = $imagenFront },
+    @{ ParameterKey = 'TipoInstanciaApp'; ParameterValue = $TipoInstanciaApp },
+    @{ ParameterKey = 'ReplicasBackend'; ParameterValue = [string]$ReplicasBackend },
     @{ ParameterKey = 'VersionPostgres'; ParameterValue = $versionPg },
     @{ ParameterKey = 'VersionSqlServer'; ParameterValue = $versionSql },
     @{ ParameterKey = 'VersionMayorSqlServer'; ParameterValue = $mayorSql },
@@ -167,6 +203,13 @@ try {
         $espera = 'stack-create-complete'
     } else {
         if ($existente._Estado -match '_IN_PROGRESS$') { throw "La pila está en estado $($existente._Estado); espera a que termine." }
+        # Antes de actualizar: si la EC2 se reemplaza, su user-data arranca con estos archivos (compose de N
+        # réplicas y sicna.sh nuevos) y no con los de la versión anterior. Se vuelven a subir en el paso 6.
+        if ($existente.BucketRespaldos) {
+            [void](Invoke-Aws -Argumentos @('s3', 'sync', (Join-Path $script:DirAws 'compose'), "s3://$($existente.BucketRespaldos)/deploy/", '--delete',
+                    '--exclude', '*.pyc', '--exclude', '__pycache__/*', '--only-show-errors') -Texto)
+            Write-Info 'Archivos de despliegue actualizados en S3 antes de actualizar la pila'
+        }
         $r = Invoke-Aws -Argumentos @('cloudformation', 'update-stack', '--stack-name', $NombrePila, '--template-body', $plantillaUri,
             '--parameters', $paramsUri, '--capabilities', 'CAPABILITY_IAM', '--tags', "Key=Proyecto,Value=$NombrePila") -Texto -PermitirFallo
         if ($null -eq $r -and $script:UltimoErrorAws -match 'No updates are to be performed') { $espera = $null; Write-Ok 'La pila ya estaba al día' }
@@ -190,12 +233,20 @@ Write-Ok "Pila en estado $($salidas._Estado)"
 
 if (-not $OmitirImagenes) {
     Write-Info 'Subiendo imágenes a ECR...'
-    $claveEcr = Invoke-Aws -Argumentos @('ecr', 'get-login-password') -Texto
-    $ErrorActionPreference = 'Continue'
-    $claveEcr | & docker login --username AWS --password-stdin $registro | Out-Null
-    $codigoLogin = $LASTEXITCODE
-    $ErrorActionPreference = 'Stop'
-    $claveEcr = $null
+    # PowerShell 5.1 altera lo que se envía por tubería a un programa nativo (salto de línea/codificación)
+    # y ECR responde 400. Se pasa la clave desde un archivo temporal con la redirección de cmd (bytes exactos).
+    $claveEcr = (Invoke-Aws -Argumentos @('ecr', 'get-login-password') -Texto).Trim()
+    $archivoClave = Join-Path $env:TEMP ('sicna-ecr-' + [guid]::NewGuid().ToString('N') + '.txt')
+    try {
+        [IO.File]::WriteAllText($archivoClave, $claveEcr, (New-Object System.Text.UTF8Encoding $false))
+        $claveEcr = $null
+        $ErrorActionPreference = 'Continue'
+        & cmd.exe /c "docker login --username AWS --password-stdin $registro < `"$archivoClave`"" 2>&1 | Out-Null
+        $codigoLogin = $LASTEXITCODE
+        $ErrorActionPreference = 'Stop'
+    } finally {
+        if (Test-Path $archivoClave) { Remove-Item $archivoClave -Force }
+    }
     if ($codigoLogin -ne 0) { throw 'docker login en ECR falló' }
     Invoke-Docker @('push', '--quiet', $imagenBack)
     Invoke-Docker @('push', '--quiet', $imagenFront)
@@ -257,9 +308,21 @@ if (-not $OmitirHis) {
 # ------------------------------------------------------------------ 8. Prueba de humo
 Write-Paso "8/8 Prueba de humo contra $($salidas.UrlPublica)"
 $url = $salidas.UrlPublica.TrimEnd('/')
+# Los destinos nuevos (8003..800N) necesitan 2 health checks seguidos (~30 s) para recibir tráfico.
+$limiteSanos = (Get-Date).AddMinutes(4)
+do {
+    $salud = Invoke-Aws -Argumentos @('elbv2', 'describe-target-health', '--target-group-arn', $salidas.GrupoDestinosApi,
+        '--query', 'TargetHealthDescriptions[].{P:Target.Port,E:TargetHealth.State}') -Json -PermitirFallo
+    $sanos = @($salud | Where-Object { $_.E -eq 'healthy' }).Count
+    if ($sanos -ge $ReplicasBackend) { break }
+    Start-Sleep -Seconds 10
+} while ((Get-Date) -lt $limiteSanos)
+Write-Info "Destinos sanos en el grupo api del ALB: $sanos de $ReplicasBackend ($((@($salud) | Sort-Object P | ForEach-Object { "$($_.P)=$($_.E)" }) -join ', '))"
 $instancias = @{}
 $fallos = 0
-for ($i = 1; $i -le 10; $i++) {
+# Round robin del ALB entre N destinos: con 4 peticiones por réplica cada una debería aparecer al menos una vez.
+$intentos = [Math]::Max(10, 4 * $ReplicasBackend)
+for ($i = 1; $i -le $intentos; $i++) {
     try {
         $resp = Invoke-WebRequest -Uri "$url/api" -UseBasicParsing -TimeoutSec 20 -Headers @{ 'Cache-Control' = 'no-cache' }
         if ($resp.StatusCode -ne 200) { $fallos++ }
@@ -267,9 +330,12 @@ for ($i = 1; $i -le 10; $i++) {
         if ($inst) { $instancias[$inst] = 1 + [int]$instancias[$inst] }
     } catch { $fallos++; Write-Aviso "GET /api falló: $($_.Exception.Message)" }
 }
-if ($fallos -eq 0) { Write-Ok 'GET /api -> 200 en 10 de 10 peticiones' } else { Write-Aviso "GET /api falló $fallos de 10 veces" }
-if ($instancias.Count -ge 2) { Write-Ok ("Balanceo entre réplicas: " + (($instancias.GetEnumerator() | ForEach-Object { "$($_.Key)=$($_.Value)" }) -join ', ')) }
-else { Write-Aviso ("X-Instance vista: " + (($instancias.Keys) -join ', ') + ' (se esperaban backend-1 y backend-2)') }
+if ($fallos -eq 0) { Write-Ok "GET /api -> 200 en $intentos de $intentos peticiones" } else { Write-Aviso "GET /api falló $fallos de $intentos veces" }
+$esperadas = 1..$ReplicasBackend | ForEach-Object { "backend-$_" }
+$faltantes = @($esperadas | Where-Object { -not $instancias.ContainsKey($_) })
+$reparto = ($instancias.GetEnumerator() | Sort-Object Key | ForEach-Object { "$($_.Key)=$($_.Value)" }) -join ', '
+if ($faltantes.Count -eq 0) { Write-Ok "Balanceo entre las $ReplicasBackend réplicas: $reparto" }
+else { Write-Aviso "X-Instance vista: $reparto; faltan $($faltantes -join ', ') (¿destino aún 'initial'/'unhealthy' en el ALB? ver estado.ps1)" }
 try {
     $login = Invoke-WebRequest -Uri "$url/login" -UseBasicParsing -TimeoutSec 30
     Write-Ok "GET /login -> $($login.StatusCode)"

@@ -1,0 +1,9 @@
+{
+    "backend-1":  20831,
+    "nota":  "Muestras: 5 (0 fallidas; una muestra fallida no pierde datos, la siguiente ventana la cubre). 5xx registrados: backend-1=4569, backend-2=66.",
+    "5xx":  {
+                "backend-2":  66,
+                "backend-1":  4569
+            },
+    "backend-2":  48515
+}
