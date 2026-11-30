@@ -6,7 +6,13 @@
 $ErrorActionPreference = 'Stop'
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
-$script:Region = 'us-east-1'
+$script:Region = 'us-east-2'
+# La CLI de AWS (Python) en Windows usa la página de códigos de la consola y falla con caracteres como '→'
+# que devuelven los comandos SSM. Se fuerza UTF-8 para toda la sesión del script.
+$env:PYTHONUTF8 = '1'
+$env:PYTHONIOENCODING = 'utf-8'
+try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch { }
+
 $script:Pila = 'sicna'
 $script:PrefijoSsm = '/sicna'
 $script:DirScripts = $PSScriptRoot
@@ -34,7 +40,7 @@ function Write-Aviso([string]$Texto) { Write-Host "  [!] $Texto" -ForegroundColo
 function Write-Info([string]$Texto) { Write-Host "      $Texto" }
 
 function Set-Contexto {
-    param([string]$NombrePila = 'sicna', [string]$Region = 'us-east-1', [string]$PrefijoSsm = '/sicna')
+    param([string]$NombrePila = 'sicna', [string]$Region = 'us-east-2', [string]$PrefijoSsm = '/sicna')
     $script:Pila = $NombrePila
     $script:Region = $Region
     $script:PrefijoSsm = $PrefijoSsm.TrimEnd('/')
@@ -267,14 +273,30 @@ function Test-CredencialesAws {
         throw 'No se encontró la CLI de AWS (aws). Instálala: https://aws.amazon.com/cli/ y ejecuta "aws configure".'
     }
     $id = Invoke-Aws -Argumentos @('sts', 'get-caller-identity') -Json -PermitirFallo
-    if ($null -eq $id) { throw "La CLI de AWS no tiene credenciales válidas. Ejecuta 'aws configure' (región us-east-1). Detalle: $script:UltimoErrorAws" }
+    if ($null -eq $id) { throw "La CLI de AWS no tiene credenciales válidas. Ejecuta 'aws configure' (región us-east-2, la región de origen de la cuenta). Detalle: $script:UltimoErrorAws" }
     return $id
 }
 
+# Tipos de EC2 x86_64 que el plan gratuito de la cuenta deja lanzar en us-east-2 (mismos AllowedValues que
+# TipoInstanciaApp en sicna.yaml). Precio on-demand Linux en us-east-2 (API de precios de AWS, 2026-11-30).
+# MaxReplicas: lo que cabe en la RAM con los límites que calcula sicna.sh (>= 256 MB por réplica).
+$script:TiposInstanciaApp = [ordered]@{
+    't3.micro'       = @{ UsdHora = 0.0104; Ram = '1 GB'; Vcpu = 2; Rafaga = $true; MaxReplicas = 2 }
+    't3.small'       = @{ UsdHora = 0.0208; Ram = '2 GB'; Vcpu = 2; Rafaga = $true; MaxReplicas = 2 }
+    't8i.micro'      = @{ UsdHora = 0.01248; Ram = '1 GB'; Vcpu = 2; Rafaga = $true; MaxReplicas = 2 }
+    't8i.small'      = @{ UsdHora = 0.02496; Ram = '2 GB'; Vcpu = 2; Rafaga = $true; MaxReplicas = 2 }
+    'c7i-flex.large' = @{ UsdHora = 0.08479; Ram = '4 GB'; Vcpu = 2; Rafaga = $false; MaxReplicas = 4 }
+    'm7i-flex.large' = @{ UsdHora = 0.09576; Ram = '8 GB'; Vcpu = 2; Rafaga = $false; MaxReplicas = 6 }
+}
+
 function Get-EstimacionCostos {
-    # Precios on-demand aproximados de us-east-1 (USD, 730 h/mes). Verificar en https://calculator.aws/
+    # Precios on-demand aproximados de us-east-1/us-east-2 (iguales en estos servicios) (USD, 730 h/mes). Verificar en https://calculator.aws/
+    param([string]$TipoInstancia = 'm7i-flex.large')
+    if (-not $script:TiposInstanciaApp.Contains($TipoInstancia)) { throw "Tipo de instancia no soportado: $TipoInstancia (válidos: $($script:TiposInstanciaApp.Keys -join ', '))" }
+    $t = $script:TiposInstanciaApp[$TipoInstancia]
+    $cpu = if ($t.Rafaga) { 'CPU standard' } else { 'flex, sin créditos de CPU' }
     return @(
-        [pscustomobject]@{ Recurso = 'EC2 t3.micro (Linux, CPU standard)'; UsdMes = 7.59 }
+        [pscustomobject]@{ Recurso = "EC2 $TipoInstancia ($($t.Vcpu) vCPU, $($t.Ram), Linux, $cpu)"; UsdMes = [Math]::Round($t.UsdHora * 730, 2) }
         [pscustomobject]@{ Recurso = 'EBS gp3 20 GB (EC2)'; UsdMes = 1.60 }
         [pscustomobject]@{ Recurso = 'RDS PostgreSQL db.t4g.micro + 20 GB gp3'; UsdMes = 14.00 }
         [pscustomobject]@{ Recurso = 'RDS SQL Server Express db.t3.micro + 20 GB gp3 (aprox.)'; UsdMes = 19.00 }

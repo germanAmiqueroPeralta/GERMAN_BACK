@@ -38,13 +38,15 @@ async def main() -> int:
     )
     try:
         exists = await conn.fetchval("SELECT 1 FROM pg_roles WHERE rolname = $1", app_user)
-        verb = "ALTER" if exists else "CREATE"
         # format(%I, %L) cita el nombre y la contrasena del lado del servidor (sin concatenar en Python).
-        statement = await conn.fetchval(
-            f"SELECT format('{verb} ROLE %I WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT PASSWORD %L', $1::text, $2::text)",
-            app_user,
-            env("DB_PASSWORD"),
+        # Al crear se fijan los atributos restrictivos. Al actualizar solo se cambia LOGIN/PASSWORD: en RDS
+        # el usuario maestro no es SUPERUSER y PostgreSQL rechaza mencionar (NO)SUPERUSER en un ALTER ROLE.
+        template = (
+            "ALTER ROLE %I WITH LOGIN PASSWORD %L"
+            if exists
+            else "CREATE ROLE %I WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT PASSWORD %L"
         )
+        statement = await conn.fetchval("SELECT format($3::text, $1::text, $2::text)", app_user, env("DB_PASSWORD"), template)
         await conn.execute(statement)
         db = env("DB_NAME")
         await conn.execute(await conn.fetchval("SELECT format('GRANT CONNECT ON DATABASE %I TO %I', $1::text, $2::text)", db, app_user))

@@ -1,0 +1,141 @@
+SICNA - muestras de la EC2 de la aplicación (i-0fef6ca049fc49eca) durante la prueba 20261130-101953
+Cada muestra cuenta las líneas de acceso "GET|POST... /api" de docker logs en la ventana [muestra anterior, esta muestra).
+
+===== 10:20:37 UTC
+MARCA=2026-11-30T10:20:32Z
+--- docker stats
+sicna-frontend-1 cpu=0.00% mem=53.55MiB / 768MiB
+sicna-api-lb-1 cpu=2.50% mem=11.96MiB / 128MiB
+sicna-backend-1-1 cpu=0.15% mem=57.47MiB / 768MiB
+sicna-backend-3-1 cpu=0.15% mem=57.23MiB / 768MiB
+sicna-backend-4-1 cpu=0.15% mem=57.32MiB / 768MiB
+sicna-backend-2-1 cpu=0.12% mem=57.64MiB / 768MiB
+--- carga: 0.11 0.26 0.15
+===== 10:21:45 UTC
+MARCA=2026-11-30T10:21:41Z
+CUENTA backend-1=787
+CUENTA5XX backend-1=243
+CUENTA backend-2=708
+CUENTA5XX backend-2=164
+CUENTA backend-3=777
+CUENTA5XX backend-3=207
+CUENTA backend-4=707
+CUENTA5XX backend-4=114
+--- docker stats
+sicna-frontend-1 cpu=0.00% mem=53.89MiB / 768MiB
+sicna-api-lb-1 cpu=0.00% mem=11.98MiB / 128MiB
+sicna-backend-1-1 cpu=25.29% mem=95.22MiB / 768MiB
+sicna-backend-3-1 cpu=46.60% mem=94.68MiB / 768MiB
+sicna-backend-4-1 cpu=48.09% mem=97MiB / 768MiB
+sicna-backend-2-1 cpu=50.77% mem=97.84MiB / 768MiB
+--- carga: 0.19 0.23 0.15
+===== 10:23:05 UTC
+MARCA=2026-11-30T10:22:48Z
+CUENTA backend-1=3170
+CUENTA5XX backend-1=243
+CUENTA backend-2=2298
+CUENTA5XX backend-2=499
+CUENTA backend-3=2484
+CUENTA5XX backend-3=422
+CUENTA backend-4=3185
+CUENTA5XX backend-4=439
+--- docker stats
+sicna-frontend-1 cpu=0.00% mem=57.55MiB / 768MiB
+sicna-api-lb-1 cpu=0.02% mem=12.11MiB / 128MiB
+sicna-backend-1-1 cpu=23.77% mem=117.6MiB / 768MiB
+sicna-backend-3-1 cpu=27.38% mem=129.4MiB / 768MiB
+sicna-backend-4-1 cpu=27.46% mem=110.2MiB / 768MiB
+sicna-backend-2-1 cpu=27.82% mem=143MiB / 768MiB
+--- carga: 1.62 0.62 0.29
+===== 10:24:18 UTC
+MARCA=2026-11-30T10:24:08Z
+CUENTA backend-1=4223
+CUENTA5XX backend-1=0
+CUENTA backend-2=4500
+CUENTA5XX backend-2=1071
+CUENTA backend-3=4998
+CUENTA5XX backend-3=13
+CUENTA backend-4=4389
+CUENTA5XX backend-4=0
+--- docker stats
+sicna-frontend-1 cpu=0.00% mem=60.98MiB / 768MiB
+sicna-api-lb-1 cpu=0.00% mem=11.99MiB / 128MiB
+sicna-backend-1-1 cpu=6.08% mem=124.1MiB / 768MiB
+sicna-backend-3-1 cpu=28.77% mem=131.9MiB / 768MiB
+sicna-backend-4-1 cpu=40.51% mem=117MiB / 768MiB
+sicna-backend-2-1 cpu=10.85% mem=181.6MiB / 768MiB
+--- carga: 2.18 1.02 0.45
+===== 10:25:31 UTC
+MARCA=2026-11-30T10:25:21Z
+CUENTA backend-1=3542
+CUENTA5XX backend-1=279
+CUENTA backend-2=4119
+CUENTA5XX backend-2=652
+CUENTA backend-3=3835
+CUENTA5XX backend-3=0
+CUENTA backend-4=3805
+CUENTA5XX backend-4=0
+--- docker stats
+sicna-frontend-1 cpu=0.00% mem=60.94MiB / 768MiB
+sicna-api-lb-1 cpu=0.00% mem=12MiB / 128MiB
+sicna-backend-1-1 cpu=18.65% mem=136.5MiB / 768MiB
+sicna-backend-3-1 cpu=19.09% mem=133.1MiB / 768MiB
+sicna-backend-4-1 cpu=6.91% mem=118.8MiB / 768MiB
+sicna-backend-2-1 cpu=18.46% mem=190.1MiB / 768MiB
+--- carga: 3.00 1.50 0.67
+===== 10:26:44 UTC
+MARCA=2026-11-30T10:26:34Z
+CUENTA backend-1=3712
+CUENTA5XX backend-1=36
+CUENTA backend-2=3637
+CUENTA5XX backend-2=32
+CUENTA backend-3=3886
+CUENTA5XX backend-3=0
+CUENTA backend-4=3342
+CUENTA5XX backend-4=1
+--- docker stats
+sicna-frontend-1 cpu=0.00% mem=61.02MiB / 768MiB
+sicna-api-lb-1 cpu=0.23% mem=12.24MiB / 128MiB
+sicna-backend-1-1 cpu=62.95% mem=159.7MiB / 768MiB
+sicna-backend-3-1 cpu=36.69% mem=136.8MiB / 768MiB
+sicna-backend-4-1 cpu=40.72% mem=134.8MiB / 768MiB
+sicna-backend-2-1 cpu=49.65% mem=196.4MiB / 768MiB
+--- carga: 3.12 1.83 0.84
+===== 10:27:51 UTC
+MARCA=2026-11-30T10:27:47Z
+CUENTA backend-1=2743
+CUENTA5XX backend-1=0
+CUENTA backend-2=2938
+CUENTA5XX backend-2=15
+CUENTA backend-3=2276
+CUENTA5XX backend-3=0
+CUENTA backend-4=2808
+CUENTA5XX backend-4=11
+--- docker stats
+sicna-frontend-1 cpu=0.03% mem=61.6MiB / 768MiB
+sicna-api-lb-1 cpu=0.02% mem=12.25MiB / 128MiB
+sicna-backend-1-1 cpu=0.15% mem=145.4MiB / 768MiB
+sicna-backend-3-1 cpu=0.19% mem=133.4MiB / 768MiB
+sicna-backend-4-1 cpu=0.15% mem=141.6MiB / 768MiB
+sicna-backend-2-1 cpu=0.40% mem=195.8MiB / 768MiB
+--- carga: 1.92 1.81 0.91
+===== 10:28:09 UTC
+MARCA=2026-11-30T10:27:58Z
+CUENTA backend-1=3
+CUENTA5XX backend-1=0
+CUENTA backend-2=3
+CUENTA5XX backend-2=0
+CUENTA backend-3=3
+CUENTA5XX backend-3=0
+CUENTA backend-4=4
+CUENTA5XX backend-4=0
+--- docker stats
+sicna-frontend-1 cpu=0.00% mem=61.12MiB / 768MiB
+sicna-api-lb-1 cpu=0.24% mem=12.18MiB / 128MiB
+sicna-backend-1-1 cpu=0.37% mem=145.4MiB / 768MiB
+sicna-backend-3-1 cpu=0.42% mem=133.4MiB / 768MiB
+sicna-backend-4-1 cpu=0.42% mem=141.8MiB / 768MiB
+sicna-backend-2-1 cpu=0.17% mem=195.8MiB / 768MiB
+--- carga: 1.50 1.72 0.89
+
+TOTAL backend-1=18180 backend-2=18203 backend-3=18259 backend-4=18240 (5xx: backend-1=801, backend-2=2433, backend-3=642, backend-4=565); muestras fallidas: 0

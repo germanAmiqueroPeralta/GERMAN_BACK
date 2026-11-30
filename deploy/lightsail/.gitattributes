@@ -1,0 +1,6 @@
+# Archivos que se ejecutan en Linux (instancia / contenedores): siempre con LF.
+*.sh text eol=lf
+*.py text eol=lf
+*.yml text eol=lf
+Caddyfile* text eol=lf
+*.caddy text eol=lf

@@ -8,7 +8,7 @@
   Para no pagar nada, usa borrar.ps1.
 #>
 [CmdletBinding()]
-param([string]$NombrePila = 'sicna', [string]$Region = 'us-east-1')
+param([string]$NombrePila = 'sicna', [string]$Region = 'us-east-2')
 
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'comunes.ps1')

@@ -5,7 +5,7 @@
 [CmdletBinding()]
 param(
     [string]$NombrePila = 'sicna',
-    [string]$Region = 'us-east-1',
+    [string]$Region = 'us-east-2',
     [switch]$SinCosto
 )
 
@@ -39,7 +39,7 @@ foreach ($id in @($s['IdRdsPostgres'], $s['IdRdsSqlServer'])) {
 }
 
 Write-Paso 'Salud de los destinos del ALB'
-foreach ($tg in @(@{ N = 'api (backend-1:8001, backend-2:8002)'; A = $s['GrupoDestinosApi'] }, @{ N = 'frontend (:3000)'; A = $s['GrupoDestinosFrontend'] })) {
+foreach ($tg in @(@{ N = 'api (backend-k en el puerto 8000+k)'; A = $s['GrupoDestinosApi'] }, @{ N = 'frontend (:3000)'; A = $s['GrupoDestinosFrontend'] })) {
     if (-not $tg.A) { continue }
     $h = Invoke-Aws -Argumentos @('elbv2', 'describe-target-health', '--target-group-arn', $tg.A) -Json -PermitirFallo
     if ($h) {

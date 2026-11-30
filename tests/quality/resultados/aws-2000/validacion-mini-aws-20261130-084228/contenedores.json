@@ -1,0 +1,5 @@
+{
+    "backend-1":  101,
+    "nota":  "Validación: una sola ventana (inicio-fin de la mini prueba); incluye health checks del ALB y de api-lb.",
+    "backend-2":  101
+}

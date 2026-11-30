@@ -1,0 +1,19 @@
+{
+    "backend-1":  10554,
+    "backend-2":  10603,
+    "backend-3":  10507,
+    "backend-4":  10622,
+    "5xx":  {
+                "backend-1":  1130,
+                "backend-2":  1084,
+                "backend-3":  1357,
+                "backend-4":  988
+            },
+    "replicas":  [
+                     "backend-1",
+                     "backend-2",
+                     "backend-3",
+                     "backend-4"
+                 ],
+    "nota":  "Muestras: 8 (0 fallidas; una muestra fallida no pierde datos, la siguiente ventana la cubre). 5xx registrados: backend-1=1130, backend-2=1084, backend-3=1357, backend-4=988."
+}

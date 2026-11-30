@@ -1,0 +1,37 @@
+{
+    "titulo":  "2000 usuarios (directo) - 20261130-092518",
+    "url":  "https://d17ss5esi1cvf7.cloudfront.net",
+    "arquitectura":  "CloudFront (HTTPS) -\u003e ALB (round robin) -\u003e backend-1 / backend-2 (Docker, 1 EC2 t3.micro) -\u003e RDS PostgreSQL + RDS SQL Server (HIS)",
+    "modo":  "directo",
+    "usuarios":  2000,
+    "etapas":  "0 -\u003e 2000 VU en 60 s, 300 s sostenidos, bajada 30 s",
+    "generador":  "EC2 m7i-flex.large (Amazon Linux 2023, ami-07c7e8b60dec8165c) en us-east-2, k6 v2.4.0",
+    "region":  "us-east-2",
+    "inicio_utc":  "2026-11-30 09:25:18",
+    "costos":  [
+                   {
+                       "concepto":  "EC2 m7i-flex.large (~18 min on-demand)",
+                       "usd":  0.06
+                   },
+                   {
+                       "concepto":  "EBS gp3 16 GB + IPv4 pública del generador",
+                       "usd":  0.002
+                   },
+                   {
+                       "concepto":  "CloudFront: ~621k solicitudes HTTPS (0,01 USD/10k; 0 si hay capa gratuita)",
+                       "usd":  0.621
+                   },
+                   {
+                       "concepto":  "CloudFront: ~3.55 GB de salida (0,085 USD/GB; 0 si hay capa gratuita)",
+                       "usd":  0.302
+                   },
+                   {
+                       "concepto":  "ALB: LCU extra durante la prueba (aprox.)",
+                       "usd":  0.024
+                   },
+                   {
+                       "concepto":  "SSM Run Command, S3 (resultados ~50 MB), IAM",
+                       "usd":  0.01
+                   }
+               ]
+}

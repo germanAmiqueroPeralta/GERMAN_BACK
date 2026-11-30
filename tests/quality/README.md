@@ -66,6 +66,25 @@ En Windows, `uvicorn --workers N` no admite mas de ~512 conexiones por proceso (
 Etapas (escalones que se mantienen): 100, 250, 500, 1 000, 1 500 y 2 000 VU; 2 min sostenidos en 2 000 y bajada.
 70 % de los VU actúan como coordinador y 30 % como padre. Umbrales: errores < 1 % y p95 < 2 s.
 
+Otras variables: `MODO=directo` (0 → `MAX_VUS` en `RAMPA_SEG`=60 s, `DURACION_SEG`=300 s sostenidos, `BAJADA_SEG`=30 s),
+`STAFF_TOTP_SECRET` (clave TOTP base32 del coordinador si tiene MFA; pasarla por el entorno, no con `-e`) e `INSTANCIAS`
+(réplicas a desglosar, por defecto `backend-1,backend-2`). Cada respuesta se cuenta según su cabecera `X-Instance`
+(métrica `peticiones_por_instancia`). Al terminar se escriben `resumen.json`, `resumen.txt` y `reparto.json` en `RESULTS_DIR`.
+
+```bash
+k6 run -e MODO=directo -e MAX_VUS=20 -e DURACION_SEG=30 --out csv=metricas.csv.gz tests/quality/k6/carga-2000-usuarios.js
+python tests/quality/aws/informe_carga.py <carpeta>   # reparto.png, reparto-tiempo.png e informe.md (PNG con matplotlib)
+```
+
+## S3 en AWS · 2 000 usuarios contra CloudFront (`aws/`)
+
+1. Una sola vez: `aws\activar-mfa-coordinador.ps1` activa el MFA del coordinador por la API pública y guarda la clave
+   TOTP y los códigos de respaldo en SSM (`/sicna/usuarios/coordinador-totp`, `/sicna/usuarios/coordinador-recuperacion`).
+2. `aws\prueba-carga.ps1 -SoloPlan` muestra qué se crearía y el costo estimado (no crea nada).
+3. `aws\prueba-carga.ps1 -Confirmado` crea un generador EC2 temporal (c7i.xlarge) en us-east-2, ejecuta k6 en modo
+   `directo` contra la URL de CloudFront, cuenta las peticiones de backend-1 y backend-2 (k6 + `docker logs`), descarga
+   los resultados a `resultados/aws-2000/<marca>/` y **siempre** borra el generador, su rol y su grupo de seguridad.
+
 ## S7 · Arquitectura
 
 ```bash

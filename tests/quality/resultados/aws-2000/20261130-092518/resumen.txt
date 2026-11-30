@@ -1,0 +1,25 @@
+SICNA - Prueba de carga (k6)
+Modo: directo · usuarios virtuales maximos: 2000 · destino: https://d17ss5esi1cvf7.cloudfront.net
+Peticiones totales: 96704 (240.3 req/s)
+Errores HTTP: 24.26 %
+Tiempo de respuesta: promedio 6162 ms, mediana 2800 ms, p95 21852 ms, p99 32629 ms, max 60001 ms
+
+Reparto entre replicas (cabecera X-Instance):
+  backend-1        47584  (49.21 %)  p95 27160 ms
+  backend-2        48372  (50.02 %)  p95 10138 ms
+  otros              748  (0.77 %)
+
+Umbrales: NO CUMPLE
+  FALLA http_req_duration{name:GET /care-services} p(95)<2000
+  FALLA http_req_failed rate<0.01
+  FALLA http_req_duration{rol:coordinador} p(95)<2000
+  FALLA http_req_duration{name:GET /health-facilities} p(95)<2000
+  FALLA http_req_duration{name:GET /care-packages} p(95)<2000
+  OK    http_req_duration{name:GET /child-controls?child_id} p(95)<2000
+  FALLA http_req_duration{name:GET /portal/claims} p(95)<2000
+  FALLA http_req_duration{name:GET /children} p(95)<2000
+  FALLA http_req_duration{rol:padre} p(95)<2000
+  FALLA http_req_duration p(95)<2000
+  FALLA http_req_duration{name:GET /his/stats} p(95)<2000
+  FALLA errores_funcionales rate<0.01
+  FALLA http_req_duration{name:GET /portal} p(95)<2000

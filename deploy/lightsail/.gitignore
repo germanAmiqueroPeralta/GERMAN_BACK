@@ -1,0 +1,5 @@
+# Secretos, llave SSH, contraseñas del seed y estado del despliegue (nunca se versionan)
+.secretos/
+# Simulación local: secretos, rangos y respaldo temporal
+local/.secretos-sim/
+local/.carga-sim/

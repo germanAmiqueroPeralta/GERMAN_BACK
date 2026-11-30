@@ -1,0 +1,65 @@
+# Borde de la instancia Lightsail: UNICA entrada (puerto 80). Lo llama la distribucion de Lightsail
+# (CloudFront) por HTTP; el navegador solo habla HTTPS con https://xxxx.cloudfront.net.
+#
+# IP real del cliente (rate limit de login y auditoria):
+#   - rangos/proxies-confiables.caddy trae "trusted_proxies static <rangos>" y rangos/solo-cloudfront.caddy
+#     el matcher @no_cloudfront, ambos con los rangos CLOUDFRONT_ORIGIN_FACING de
+#     https://ip-ranges.amazonaws.com/ip-ranges.json (los genera desplegar.ps1 en cada despliegue).
+#   - FR-021: todo par TCP que no sea de CloudFront (ni 127.0.0.1 del health check) recibe 403.
+#   - Solo si el peer TCP esta en esos rangos se lee X-Forwarded-For, de DERECHA a IZQUIERDA
+#     (trusted_proxies_strict): CloudFront agrega la IP del visitante al final, asi que un
+#     X-Forwarded-For falsificado por el navegador queda a la izquierda y se ignora.
+#   - Quien llegue directo a la IP estatica (sin CloudFront) no es de confianza: su IP es el peer TCP.
+#   - Aguas arriba se envia X-Forwarded-For con UN solo valor ({client_ip}). El frontend toma la ultima
+#     entrada y el backend confia en el borde porque esta en la subred de Docker (TRUSTED_PROXIES).
+{
+	admin off
+	auto_https off
+	persist_config off
+	servers {
+		import /etc/caddy/rangos/proxies-confiables.caddy
+		client_ip_headers X-Forwarded-For
+		trusted_proxies_strict
+	}
+}
+
+:80 {
+	# route: las directivas se evaluan EN ESTE ORDEN (sin route, Caddy ejecutaria handle antes que respond).
+	route {
+		# FR-021: acceso directo por la IP estatica (sin pasar por la distribucion) -> 403.
+		import /etc/caddy/rangos/solo-cloudfront.caddy
+		respond @no_cloudfront "Acceso directo no permitido" 403
+
+		# Si CloudFront avisa que el visitante llego por HTTP, se le redirige a HTTPS (respaldo de la
+		# redireccion de la distribucion; la cabecera solo puede causar una redireccion, nada mas).
+		@visitante_http header CloudFront-Forwarded-Proto http
+		redir @visitante_http https://{$SICNA_HOST_PUBLICO}{uri} 308
+
+		@api path /api /api/*
+		handle @api {
+			# Demostracion de balanceo (cabecera X-Instance): round robin entre las dos replicas.
+			reverse_proxy backend-1:8000 backend-2:8000 {
+				lb_policy round_robin
+				lb_retries 1
+				lb_try_duration 3s
+				fail_duration 15s
+				health_uri /api
+				health_interval 10s
+				health_timeout 3s
+				health_status 200
+				header_up X-Forwarded-For {client_ip}
+			}
+		}
+
+		handle {
+			reverse_proxy frontend:3000 {
+				header_up X-Forwarded-For {client_ip}
+				# Next 16 rechaza una server action si el host de Origin no coincide con X-Forwarded-Host
+				# o Host. Se fija el dominio publico de la distribucion, asi funciona aunque CloudFront
+				# entregue otro Host (p. ej. la IP del origen).
+				header_up X-Forwarded-Host {$SICNA_HOST_PUBLICO}
+				header_up X-Forwarded-Proto https
+			}
+		}
+	}
+}

@@ -1,7 +1,14 @@
 # Balanceador interno frontend -> backend (red de Docker, sin puerto publicado).
 # Las server actions de Next llaman a http://api-lb:8080/api/...; Caddy reparte en round robin entre
-# backend-1 y backend-2, saca de rotacion la replica que no responde GET /api y reintenta solo
+# backend-1..backend-N, saca de rotacion la replica que no responde GET /api y reintenta solo
 # cuando no pudo conectar (nunca repite una peticion que ya llego al backend).
+#
+# Lista de replicas: variable API_UPSTREAMS del contenedor ("backend-1:8000 backend-2:8000 ..."), que
+# sicna.sh calcula con la MISMA N que el perfil de compose (rN) y el grupo de destinos del ALB. Caddy
+# expande {$VAR} al leer el archivo y separa los valores por espacios en varios upstreams (probado con
+# caddy adapt 2.10.2). Se prefirio a una lista fija de 6: nombres que no existen en la red de Docker
+# fallarian en las primeras peticiones hasta el primer health check. Sin la variable (simulacion
+# local, deploy/aws/local) se usan backend-1 y backend-2.
 {
 	admin off
 	auto_https off
@@ -9,7 +16,7 @@
 }
 
 :8080 {
-	reverse_proxy backend-1:8000 backend-2:8000 {
+	reverse_proxy {$API_UPSTREAMS:backend-1:8000 backend-2:8000} {
 		lb_policy round_robin
 		lb_retries 1
 		lb_try_duration 3s

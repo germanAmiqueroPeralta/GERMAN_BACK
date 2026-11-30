@@ -1,4 +1,4 @@
-# Despliegue de SICNA en AWS (CloudFormation, us-east-1)
+# Despliegue de SICNA en AWS (CloudFormation, us-east-2)
 
 Despliegue económico de demostración para una cuenta nueva con el **plan gratuito de AWS** (US$ 100 de
 créditos). Todo se crea con una sola pila de CloudFormation (`sicna`) y se opera con scripts de
@@ -8,7 +8,7 @@ PowerShell desde Windows. **Ningún script se ejecuta contra AWS sin preguntarte
 deploy/aws/
 ├── cloudformation/sicna.yaml          plantilla (red, EC2, ALB, CloudFront, RDS, S3, ECR, IAM)
 ├── compose/                           lo que corre en la EC2 (se sube a s3://<bucket>/deploy/)
-│   ├── docker-compose.ec2.yml         frontend + backend-1 + backend-2 + api-lb
+│   ├── docker-compose.ec2.yml         frontend + backend-1..backend-N (N = ReplicasBackend, 2-6) + api-lb
 │   ├── Caddyfile.api-lb               balanceador interno frontend -> backends
 │   ├── bin/sicna.sh                   preparar | migrar | arrancar | sembrar | his-restaurar | his-login | estado
 │   └── tools/                         pg_bootstrap.py (rol sicna_app), mssql_admin.py (restaurar HIS + login solo lectura)
@@ -29,16 +29,16 @@ deploy/aws/
  VPC 10.20.0.0/16       │
  ┌──────────────────────▼──────────────────────────────────────────────┐
  │ ALB público (2 subredes públicas)   sin cabecera secreta -> 403       │
- │   /api, /api/*  -> grupo "api": EC2:8001 (backend-1), EC2:8002 (backend-2)  GET /api = 200
+ │   /api, /api/*  -> grupo "api": EC2:8001 (backend-1) .. EC2:800N (backend-N)  GET /api = 200
  │   resto         -> grupo "frontend": EC2:3000                         GET / = 200-399
  │                                                                      │
- │  Subred pública A: EC2 t3.micro (AL2023, Docker Compose, swap 2 GB, sin SSH -> SSM)
+ │  Subred pública A: EC2 m7i-flex.large (TipoInstanciaApp; AL2023, Docker Compose, swap 2 GB, sin SSH -> SSM)
  │  ┌──────────────────────────────────────────────────────────────┐   │
  │  │ frontend :3000 ──server actions──> api-lb (Caddy, 172.28.0.10:8080)│
  │  │                                     round robin + health check   │
  │  │                            ┌────────────┴────────────┐           │
- │  │                      backend-1 :8001          backend-2 :8002     │
- │  │                      (INSTANCE_ID)            (INSTANCE_ID)       │
+ │  │          backend-1 :8001   backend-2 :8002   ...   backend-N :800N │
+ │  │          (INSTANCE_ID)     (INSTANCE_ID)           (INSTANCE_ID)   │
  │  │                            └── volumen "evidencias" (UPLOAD_DIR) ─┘
  │  └──────────────┬───────────────────────────────┬───────────────┘   │
  │  Subredes privadas (sin salida a Internet, sin NAT)                   │
@@ -57,7 +57,7 @@ deploy/aws/
   privadas que no tienen salida porque no la necesitan.
 - **Frontend → backend balanceado**: el ALB balancea lo que entra por `/api/*`, pero el frontend
   llama al backend desde el servidor (server actions). Para que esas llamadas también se repartan
-  entre las dos réplicas, sin salir de la EC2 ni pagar tráfico, hay un contenedor `api-lb` (Caddy)
+  entre las N réplicas, sin salir de la EC2 ni pagar tráfico, hay un contenedor `api-lb` (Caddy)
   en la red de Docker: round robin, health check `GET /api` y reintento solo si no pudo conectar.
   `api-lb` reenvía el `X-Forwarded-For` que pone el frontend sin agregar nada.
 - **IP real del cliente** (rate limit de login y auditoría): CloudFront siempre sobrescribe la
@@ -114,7 +114,7 @@ deploy/aws/
    aws configure
    # AWS Access Key ID:     (la de sicna-deploy)
    # AWS Secret Access Key: (la de sicna-deploy)
-   # Default region name:   us-east-1
+   # Default region name:   us-east-2
    # Default output format: json
    aws sts get-caller-identity     # debe mostrar ...:user/sicna-deploy
    ```
@@ -131,7 +131,8 @@ powershell -ExecutionPolicy Bypass -File .\desplegar.ps1
 El script verifica los requisitos, muestra los recursos y el costo, y **pregunta S/N**. Luego genera
 los secretos, construye y sube las imágenes, crea la pila (20-40 min la primera vez), migra, corre
 `scripts.seed --no-demo`, restaura BDHIS_PRUEBA, crea el login de solo lectura y hace la prueba de
-humo: `GET /api` 200 alternando `X-Instance: backend-1/backend-2`, `/login` 200 y el ALB directo
+humo: espera a que los N destinos del grupo `api` estén sanos, `GET /api` 200 (4 peticiones por
+réplica) viendo **todas** las `X-Instance: backend-1..backend-N`, `/login` 200 y el ALB directo
 bloqueado. Al final muestra la URL `https://dxxxx.cloudfront.net`.
 
 Se puede volver a ejecutar para publicar una versión nueva: construye imágenes con otro tag,
@@ -139,7 +140,10 @@ actualiza la pila y reinicia los contenedores. **No rota los secretos**: `AUDIT_
 debe cambiar.
 
 Opciones: `-OmitirHis` (no restaura el HIS), `-RehacerRespaldoHis` (vuelve a generar y subir el `.bak`),
-`-OmitirImagenes` (reutiliza las imágenes actuales), `-InstanciaSqlLocal '.\GER'`.
+`-OmitirImagenes` (reutiliza las imágenes actuales), `-InstanciaSqlLocal '.\GER'`,
+`-TipoInstanciaApp` (por defecto `m7i-flex.large`) y `-ReplicasBackend` (por defecto `4`); ver **Escalado**.
+`-SoloPlan` muestra el plan, qué cambia respecto de la pila actual (si la EC2 se reemplaza) y el costo, sin
+crear nada.
 
 ### Contraseñas iniciales
 
@@ -147,18 +151,18 @@ El seed de producción genera contraseñas aleatorias. `sicna.sh sembrar` las gu
 el archivo temporal del contenedor:
 
 ```powershell
-aws ssm get-parameter --name /sicna/usuarios/admin --with-decryption --query Parameter.Value --output text --region us-east-1
-aws ssm get-parameter --name /sicna/usuarios/coordinador --with-decryption --query Parameter.Value --output text --region us-east-1
-aws ssm get-parameter --name /sicna/usuarios/usuario --with-decryption --query Parameter.Value --output text --region us-east-1
+aws ssm get-parameter --name /sicna/usuarios/admin --with-decryption --query Parameter.Value --output text --region us-east-2
+aws ssm get-parameter --name /sicna/usuarios/coordinador --with-decryption --query Parameter.Value --output text --region us-east-2
+aws ssm get-parameter --name /sicna/usuarios/usuario --with-decryption --query Parameter.Value --output text --region us-east-2
 ```
 
 `admin` y `coordinador` deben configurar MFA (app autenticadora) en el primer ingreso.
 
-## 3. Costos estimados (us-east-1, on-demand, encendido 24/7)
+## 3. Costos estimados (us-east-2, on-demand, encendido 24/7)
 
 | Recurso | USD/mes aprox. | Apagado (`apagar.ps1`) |
 |---|---:|---:|
-| EC2 t3.micro (CPU *standard*, sin cargos extra) | 7,59 | 0 |
+| EC2 m7i-flex.large (2 vCPU, 8 GB; por defecto) | 69,90 | 0 |
 | EBS gp3 20 GB | 1,60 | 1,60 |
 | RDS PostgreSQL db.t4g.micro + 20 GB gp3 | 14,00 | 2,30 |
 | RDS SQL Server Express db.t3.micro + 20 GB gp3 | ~19,00 | 2,30 |
@@ -166,12 +170,66 @@ aws ssm get-parameter --name /sicna/usuarios/usuario --with-decryption --query P
 | IPv4 públicas (EC2 + 2 del ALB, US$ 0,005/h c/u) | 10,95 | 7,30 |
 | CloudFront (capa gratuita: 1 TB, 10 M solicitudes) | 0 | 0 |
 | ECR (~1 GB), S3, SSM estándar, CloudWatch | ~0,50 | ~0,50 |
-| **Total** | **~US$ 72** | **~US$ 30** |
+| **Total** | **~US$ 134** (~US$ 4,50/día) | **~US$ 30** |
 
-Con US$ 100 de créditos alcanza para ~5-6 semanas encendido 24/7, o bastante más si apagas cuando no
-lo usas. Los precios son aproximados: confírmalos en <https://calculator.aws/>. El precio por hora de
+Con `TipoInstanciaApp=t3.micro` la EC2 cuesta 7,59 y el total baja a **~US$ 72**. Con US$ 100 de créditos
+la configuración de la demo (m7i-flex.large) alcanza para ~3 semanas encendida 24/7; la mínima (t3.micro)
+para ~5-6 semanas. Apagar cuando no se usa alarga ambas. Los precios son aproximados: confírmalos en <https://calculator.aws/>. El precio por hora de
 SQL Server Express y el de las RDS no se pudieron leer de las páginas de precios (son dinámicas).
 `estado.ps1` muestra el gasto real del mes (Cost Explorer cobra US$ 0,01 por consulta).
+
+## 3b. Escalado (tipo de EC2 y réplicas del backend)
+
+Dos parámetros de la plantilla, que `desplegar.ps1` pasa con los mismos nombres:
+
+| Parámetro | Por defecto | Valores | Qué cambia |
+|---|---|---|---|
+| `TipoInstanciaApp` | `m7i-flex.large` (2 vCPU, 8 GB) | `t3.micro`, `t3.small`, `t8i.micro`, `t8i.small`, `c7i-flex.large`, `m7i-flex.large` | tipo de la EC2. Solo tipos x86_64 que el plan gratuito deja lanzar en us-east-2 (`aws ec2 describe-instance-types --filters Name=free-tier-eligible,Values=true`). `CreditSpecification: standard` se aplica solo a los t3/t8i (condición `EsInstanciaRafaga`); las *flex* no usan créditos (40 % de CPU base con picos al 100 %). |
+| `ReplicasBackend` | `4` | `2`-`6` (t3/t8i: máx. 2; c7i-flex.large: máx. 4) | destinos `8001..800N` del grupo `api` del ALB, regla del grupo de seguridad ALB → EC2 y `/sicna/config/replicas-backend` |
+
+Cómo llega N a la EC2: CloudFormation escribe `/sicna/config/replicas-backend`; `sicna.sh preparar`
+lo lee y genera `compose.env` con `COMPOSE_PROFILES=rN` (`backend-3..6` están en perfiles acumulativos
+`r3..r6`), `API_UPSTREAMS` (lista de `api-lb`), el pool de PostgreSQL y los límites de memoria según
+la RAM. `arrancar` borra las réplicas que sobran si N baja.
+
+Dimensionamiento (lo calcula `sicna.sh`, se ve en la salida de `preparar`):
+
+- **1 proceso de uvicorn por réplica** (`WEB_CONCURRENCY=1`). m7i-flex.large tiene 2 vCPU (1 núcleo con
+  hyperthreading): 4 réplicas = 4 procesos de Python + Next.js sobre 2 vCPU, ya 2x sobresuscrito, lo
+  justo para solapar las esperas de I/O con las RDS. Más procesos no agregan CPU y sí memoria y conexiones.
+- **Pool de PostgreSQL** `DB_POOL_MAX_SIZE = min(15, 60 / (N × procesos))`: 2 y 4 réplicas → 15 (30 o 60
+  conexiones), 5 → 12, 6 → 10. A eso se suma 1 conexión por proceso para el lock del líder
+  (`leader.py`), las migraciones o el seed (`compose run`) y las internas de RDS. db.t4g.micro admite
+  ~85-110 (`DBInstanceClassMemory/9531392`, menos 3 reservadas): 64 de 4 réplicas deja margen.
+- **SQL Server (HIS)**: `sqlserver.py` guarda hasta 5 conexiones ociosas por proceso y abre una por
+  hilo de `asyncio.to_thread` (≤ 6 hilos con 2 vCPU): 4 réplicas ≈ 20-24 conexiones como máximo.
+  SQL Server Express no limita conexiones de forma práctica (32 767); lo que limita es su CPU y su RAM
+  (1 GB en db.t3.micro), así que con mucha carga en `/his/stats` el cuello sigue siendo la RDS del HIS.
+- **Memoria** (≥ 3,5 GB de RAM): frontend 768 MB, api-lb 128 MB y cada réplica `min(768, (RAM − 2,2 GB)/N)`
+  MB. En m7i-flex.large: 4 × 768 + 896 ≈ 4 GB de topes, ~3,5 GB libres para el SO, el page cache y los
+  contenedores efímeros. En t3.*/t8i.*: los valores de siempre (320/384/64 MB + 2 GB de swap).
+- **Tareas de fondo**: las corre un solo proceso de todas las réplicas, el que gana el advisory lock de
+  PostgreSQL (`src/core/db/leader.py`); no hay que marcar ninguna réplica. Ese proceso (suele ser
+  `backend-1`, el primero en arrancar) atiende algo más lento durante el sellado/verificación de auditoría.
+
+**Cambiar `TipoInstanciaApp` reemplaza la EC2** (cambia la plantilla de lanzamiento y el tipo):
+CloudFormation crea una instancia nueva, mueve los destinos del ALB y borra la vieja. Las RDS, SSM,
+ECR, S3, el ALB y CloudFront (misma URL) no cambian. El user-data de la instancia nueva instala Docker
+y `desplegar.ps1` repite `preparar → migrar → arrancar → sembrar` (idempotentes: el seed no regenera
+contraseñas existentes). **Lo único que se pierde es el volumen `evidencias`** (adjuntos de reclamos):
+aceptable en la demo. La API no responde ~10-15 min (desde el cambio de destinos hasta el paso 7).
+Cambiar solo `ReplicasBackend` no reemplaza la EC2.
+
+```powershell
+.\desplegar.ps1 -OmitirHis -OmitirImagenes -SoloPlan                       # plan: m7i-flex.large, 4 réplicas
+.\desplegar.ps1 -OmitirHis -OmitirImagenes -Confirmado                     # aplicar
+# Volver a la configuración mínima (t3.micro, 2 réplicas; vuelve a reemplazar la EC2):
+.\desplegar.ps1 -OmitirHis -OmitirImagenes -TipoInstanciaApp t3.micro -ReplicasBackend 2 -Confirmado
+```
+
+`-OmitirHis` no restaura otra vez BDHIS_PRUEBA (sigue en la RDS); `-OmitirImagenes` reutiliza las
+imágenes de ECR, así la instancia nueva arranca sola con los archivos de `deploy/`, que el script sube a S3
+antes de actualizar la pila.
 
 ## 4. Operación
 
@@ -208,7 +266,7 @@ contraseñas quedan en `local\.secretos\`, que está ignorada por git.
 
 | Síntoma | Causa probable / solución |
 |---|---|
-| `desplegar.ps1`: "no tiene credenciales válidas" | Ejecuta `aws configure` (región `us-east-1`) con la access key de `sicna-deploy`. |
+| `desplegar.ps1`: "no tiene credenciales válidas" | Ejecuta `aws configure` (región `us-east-2`) con la access key de `sicna-deploy`. |
 | La pila falla en `RdsSqlServer` por la clase o el cifrado | El script consulta las opciones, pero si RDS rechaza la combinación, prueba con `ClaseRdsSqlServer=db.t3.small` o `CifrarSqlServer=false` (parámetros de la plantilla). |
 | La pila falla en `RdsSqlServer` o en el grupo de opciones por la versión | El `.bak` de SQL Server 2025 (17.00) solo se restaura en 17.00. Revisa `aws rds describe-db-engine-versions --engine sqlserver-ex`. |
 | "Your account is not authorized / Free plan" | El plan gratuito limita algunos servicios. Pasa la cuenta al plan de pago (conservas los créditos) en *Billing* → *Free plan*. |
@@ -219,4 +277,6 @@ contraseñas quedan en `local\.secretos\`, que está ignorada por git.
 | `sembrar` dice que los usuarios ya existían | Es normal en una segunda corrida: las contraseñas siguen en `/sicna/usuarios/*`. |
 | La restauración del HIS falla | Mira el `task_info` que muestra el script. La base no debe existir: para repetir, bórrala con el usuario maestro (`EXEC msdb.dbo.rds_drop_database N'BDHIS_PRUEBA'`). |
 | Los endpoints de HIS responden 503 | El *circuit breaker* espera 30 s; comprueba el login con `bash /opt/sicna/app/bin/sicna.sh his-login`. |
-| Memoria insuficiente en la t3.micro | Hay 2 GB de swap; si no alcanza, usa `TipoInstancia=t3.small` (fuera de la capa gratuita). |
+| Memoria insuficiente en la t3.micro | Hay 2 GB de swap; si no alcanza, usa `-TipoInstanciaApp t3.small` (solo 2 réplicas) o `m7i-flex.large`. |
+| `desplegar.ps1` no ve todas las `X-Instance` | Algún destino del grupo `api` no está sano: `.\estado.ps1` (puertos 8001..800N) y en la EC2 `sicna.sh estado`. |
+| `sicna.sh`: "N replicas no caben en ... MB de RAM" | Bajaste el tipo de EC2 sin bajar `-ReplicasBackend`: usa 2 réplicas con t3.*/t8i.*. |
