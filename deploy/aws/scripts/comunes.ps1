@@ -32,6 +32,15 @@ $script:Ssm = @{
     MssqlAdminPass  = 'mssql/admin-password'
     MssqlAppPass    = 'mssql/app-password'
     OrigenSecreto   = 'origin-secret'
+    RedisToken      = 'redis/auth-token'
+}
+
+function Get-IdsInstancias {
+    <# Ids de todas las EC2 de la aplicacion (salida IdInstancias; pilas viejas solo tienen IdInstancia). #>
+    param([Parameter(Mandatory)][hashtable]$Salidas)
+    if ($Salidas['IdInstancias']) { return @($Salidas['IdInstancias'].Split(',') | Where-Object { $_ }) }
+    if ($Salidas['IdInstancia']) { return @($Salidas['IdInstancia']) }
+    return @()
 }
 
 function Write-Paso([string]$Texto) { Write-Host ''; Write-Host "==> $Texto" -ForegroundColor Cyan }
@@ -291,17 +300,21 @@ $script:TiposInstanciaApp = [ordered]@{
 
 function Get-EstimacionCostos {
     # Precios on-demand aproximados de us-east-1/us-east-2 (iguales en estos servicios) (USD, 730 h/mes). Verificar en https://calculator.aws/
-    param([string]$TipoInstancia = 'm7i-flex.large')
+    param([string]$TipoInstancia = 't3.small', [ValidateRange(1, 3)][int]$CantidadServidores = 3, [bool]$ReplicaLectura = $true)
     if (-not $script:TiposInstanciaApp.Contains($TipoInstancia)) { throw "Tipo de instancia no soportado: $TipoInstancia (válidos: $($script:TiposInstanciaApp.Keys -join ', '))" }
     $t = $script:TiposInstanciaApp[$TipoInstancia]
+    $n = $CantidadServidores
     $cpu = if ($t.Rafaga) { 'CPU standard' } else { 'flex, sin créditos de CPU' }
+    $filaReplica = if ($ReplicaLectura) { [pscustomobject]@{ Recurso = 'RDS PostgreSQL réplica de lectura db.t4g.micro + 20 GB gp3'; UsdMes = 14.00 } }
     return @(
-        [pscustomobject]@{ Recurso = "EC2 $TipoInstancia ($($t.Vcpu) vCPU, $($t.Ram), Linux, $cpu)"; UsdMes = [Math]::Round($t.UsdHora * 730, 2) }
-        [pscustomobject]@{ Recurso = 'EBS gp3 20 GB (EC2)'; UsdMes = 1.60 }
+        [pscustomobject]@{ Recurso = "$n x EC2 $TipoInstancia ($($t.Vcpu) vCPU, $($t.Ram), Linux, $cpu)"; UsdMes = [Math]::Round($n * $t.UsdHora * 730, 2) }
+        [pscustomobject]@{ Recurso = "$n x EBS gp3 20 GB (EC2)"; UsdMes = [Math]::Round($n * 1.60, 2) }
+        [pscustomobject]@{ Recurso = 'ElastiCache Redis cache.t4g.micro (1 nodo, 0,016/h)'; UsdMes = 11.68 }
         [pscustomobject]@{ Recurso = 'RDS PostgreSQL db.t4g.micro + 20 GB gp3'; UsdMes = 14.00 }
+        if ($filaReplica) { $filaReplica }
         [pscustomobject]@{ Recurso = 'RDS SQL Server Express db.t3.micro + 20 GB gp3 (aprox.)'; UsdMes = 19.00 }
         [pscustomobject]@{ Recurso = 'Application Load Balancer (hora + LCU mínimas)'; UsdMes = 18.00 }
-        [pscustomobject]@{ Recurso = 'IPv4 públicas (EC2 + 2 del ALB) a 0,005/h'; UsdMes = 10.95 }
+        [pscustomobject]@{ Recurso = "IPv4 públicas ($n EC2 + 2 del ALB) a 0,005/h"; UsdMes = [Math]::Round(($n + 2) * 0.005 * 730, 2) }
         [pscustomobject]@{ Recurso = 'CloudFront (capa gratuita: 1 TB y 10 M solicitudes)'; UsdMes = 0.00 }
         [pscustomobject]@{ Recurso = 'ECR (~1 GB), S3, SSM estándar, CloudWatch básico'; UsdMes = 0.50 }
     )

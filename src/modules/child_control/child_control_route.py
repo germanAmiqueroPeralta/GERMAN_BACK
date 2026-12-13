@@ -1,6 +1,6 @@
 from typing import Optional
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, Query, Request
 
 from ...core.security.permission_guard import require_permission
 from ...core.security.territorial_scope import TerritorialScope
@@ -25,9 +25,11 @@ async def get_all_child_controls(
     child_id: str | None = None,
     service_id: str | None = None,
     status: Optional[ControlStatus] = None,
+    page: int | None = Query(None, ge=0, le=100_000),
+    size: int | None = Query(None, ge=1, le=200),
     scope: TerritorialScope = Depends(territorial_scope),
 ):
-    return await childControlHandler.get_all(child_id, service_id, status, scope)
+    return await childControlHandler.get_all(child_id, service_id, status, scope, page, size)
 
 
 @router.get("/{child_control_id}", dependencies=[Depends(require_permission("child_control.get"))])

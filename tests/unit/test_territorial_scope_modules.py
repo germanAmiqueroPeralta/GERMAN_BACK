@@ -411,7 +411,7 @@ class TestClaims:
 
         monkeypatch.setattr(claimEvidenceRepository, "get_by_id", evidence_by_id)
         monkeypatch.setattr(claimRepository, "get_by_id", claim_by_id)
-        monkeypatch.setattr(claimEvidenceService, "verified_path", aforbid)
+        monkeypatch.setattr(claimEvidenceService, "verified_content", aforbid)
         monkeypatch.setattr(claimEvidenceRepository, "delete", aforbid)
         response = await download_claim_evidence_handler(str(evidence.id), SCOPE_A)
         assert response.status_code == 404 and body(response)["msg"] == "Evidencia no encontrada"

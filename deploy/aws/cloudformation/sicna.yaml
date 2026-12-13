@@ -1,11 +1,13 @@
 AWSTemplateFormatVersion: "2010-09-09"
 Description: >-
-  SICNA - despliegue economico de demostracion (us-east-2, región de origen de la cuenta): VPC sin NAT, 1 EC2
-  (TipoInstanciaApp, por defecto m7i-flex.large) con Docker Compose (frontend + backend-1..backend-N, N = ReplicasBackend,
-  + balanceador interno), ALB restringido a CloudFront,
-  CloudFront con HTTPS *.cloudfront.net, RDS PostgreSQL y RDS SQL Server Express (HIS de prueba,
-  solo lectura para la app). Los secretos viven en SSM Parameter Store (SecureString) y los crea
-  scripts/desplegar.ps1 antes de esta pila; ningun parametro ni salida contiene secretos.
+  SICNA - despliegue de demostracion (us-east-2, region de origen de la cuenta): VPC sin NAT,
+  CantidadServidores EC2 (TipoInstanciaApp, por defecto 3 x t3.small, repartidas en 2 zonas) con Docker Compose
+  (frontend + backend-1..backend-N, N = ReplicasBackend por EC2, por defecto 1, + balanceador interno), ALB que reparte entre
+  todas las replicas de todas las EC2 (restringido a CloudFront), CloudFront con HTTPS *.cloudfront.net,
+  ElastiCache Redis (cache de lectura y limites compartidos entre servidores), evidencias en S3,
+  RDS PostgreSQL y RDS SQL Server Express (HIS de prueba, solo lectura para la app). Los secretos viven en SSM
+  Parameter Store (SecureString) y los crea scripts/desplegar.ps1 antes de esta pila; ningun parametro ni
+  salida contiene secretos.
 
 Metadata:
   AWS::CloudFormation::Interface:
@@ -13,9 +15,9 @@ Metadata:
       - Label: { default: General }
         Parameters: [NombreProyecto, PrefijoSsm, CidrVpc]
       - Label: { default: Computo e imagenes }
-        Parameters: [TipoInstanciaApp, ReplicasBackend, AmiId, ImagenBackend, ImagenFrontend, VersionCompose]
-      - Label: { default: Bases de datos }
-        Parameters: [ClaseRdsPostgres, VersionPostgres, ClaseRdsSqlServer, VersionSqlServer, VersionMayorSqlServer, CifrarSqlServer]
+        Parameters: [CantidadServidores, TipoInstanciaApp, ReplicasBackend, AmiId, ImagenBackend, ImagenFrontend, VersionCompose]
+      - Label: { default: Bases de datos y cache }
+        Parameters: [ClaseRdsPostgres, ReplicaLectura, VersionPostgres, ClaseRdsSqlServer, VersionSqlServer, VersionMayorSqlServer, CifrarSqlServer, ClaseRedis, VersionRedis]
       - Label: { default: Borde (CloudFront y ALB) }
         Parameters: [ListaPrefijosCloudFront, SecretoOrigen]
 
@@ -35,22 +37,29 @@ Parameters:
     Default: 10.20.0.0/16
     AllowedPattern: "^10\\.[0-9]{1,3}\\.0\\.0/16$"
     Description: Rango /16 de la VPC (se parte en 4 subredes /24).
+  CantidadServidores:
+    Type: Number
+    Default: 3
+    AllowedValues: [2, 3]
+    Description: >-
+      EC2 de la aplicacion (app-a en la zona A, app-b en la zona B, app-c en la zona A). Todas iguales; el ALB
+      reparte entre todas sus replicas. Las tareas de fondo las corre un solo proceso de todas (advisory lock).
   TipoInstanciaApp:
     Type: String
-    Default: m7i-flex.large
+    Default: t3.small
     # Solo tipos x86_64 (el AMI es x86_64) que el plan gratuito de la cuenta permite lanzar en us-east-2
     # (verificado con: aws ec2 describe-instance-types --filters Name=free-tier-eligible,Values=true).
     # t4g/t9g son arm64 y no sirven con estas imagenes linux/amd64.
     AllowedValues: [t3.micro, t3.small, t8i.micro, t8i.small, c7i-flex.large, m7i-flex.large]
     Description: >-
-      Tipo de la EC2 de la aplicacion. m7i-flex.large (2 vCPU, 8 GB) para la demo con 4 replicas;
-      t3.micro (1 GB) solo admite 2 replicas. Cambiarlo REEMPLAZA la EC2 (ver README, Escalado).
+      Tipo de CADA EC2 de la aplicacion. t3.small (2 vCPU, 2 GB) para 1 backend por EC2 (por defecto);
+      m7i-flex.large (8 GB) para 4 replicas por EC2. Cambiarlo REEMPLAZA las EC2 (ver README, Escalado).
   ReplicasBackend:
     Type: Number
-    Default: 4
-    AllowedValues: [2, 3, 4, 5, 6]
+    Default: 1
+    AllowedValues: [1, 2, 3, 4, 5, 6]
     Description: >-
-      Replicas del backend (backend-1..backend-N, puertos 8001..800N de la EC2). Va al grupo de destinos
+      Replicas del backend POR EC2 (1 = un backend por servidor) (backend-1..backend-N, puertos 8001..800N de cada EC2). Va al grupo de destinos
       del ALB, al grupo de seguridad y a SSM (config/replicas-backend), de donde lo lee sicna.sh.
   AmiId:
     Type: AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>
@@ -73,6 +82,13 @@ Parameters:
     Type: String
     Default: db.t4g.micro
     AllowedValues: [db.t4g.micro, db.t3.micro, db.t4g.small]
+  ReplicaLectura:
+    Type: String
+    Default: "true"
+    AllowedValues: ["true", "false"]
+    Description: >-
+      Crea una replica de lectura de la RDS PostgreSQL (escalado de lecturas; la app la usa via DB_READ_HOST).
+      "false" si la cuenta no la permite.
   VersionPostgres:
     Type: String
     Default: "18"
@@ -100,6 +116,16 @@ Parameters:
     Default: "true"
     AllowedValues: ["true", "false"]
     Description: Cifrado en reposo de la RDS SQL Server (poner false solo si RDS lo rechaza para la clase elegida).
+  ClaseRedis:
+    Type: String
+    Default: cache.t4g.micro
+    AllowedValues: [cache.t4g.micro, cache.t3.micro, cache.t4g.small]
+    Description: Nodo de ElastiCache (Redis). cache.t4g.micro (0,5 GB) sobra para cache de lectura y contadores.
+  VersionRedis:
+    Type: String
+    Default: "7.1"
+    AllowedPattern: "^[6-7]\\.[0-9]+$"
+    Description: Version de Redis OSS en ElastiCache.
   ListaPrefijosCloudFront:
     Type: String
     Default: pl-3b927c52
@@ -115,6 +141,7 @@ Parameters:
 Mappings:
   # Ultimo puerto publicado en la EC2 segun la cantidad de replicas (backend-k -> 8000+k).
   PuertosReplicas:
+    "1": { PuertoFinal: 8001 }
     "2": { PuertoFinal: 8002 }
     "3": { PuertoFinal: 8003 }
     "4": { PuertoFinal: 8004 }
@@ -123,6 +150,7 @@ Mappings:
 
 Conditions:
   CifrarSqlServerCond: !Equals [!Ref CifrarSqlServer, "true"]
+  CrearReplicaLectura: !Equals [!Ref ReplicaLectura, "true"]
   # CreditSpecification solo es valida en instancias T (rafaga); en c7i-flex/m7i-flex RunInstances la rechaza.
   EsInstanciaRafaga: !Or
     - !Equals [!Ref TipoInstanciaApp, t3.micro]
@@ -130,10 +158,18 @@ Conditions:
     - !Equals [!Ref TipoInstanciaApp, t8i.micro]
     - !Equals [!Ref TipoInstanciaApp, t8i.small]
   # Replica k presente si ReplicasBackend >= k (backend-1 y backend-2 siempre existen).
-  Replica3: !Not [!Equals [!Ref ReplicasBackend, 2]]
+  Replica2: !Not [!Equals [!Ref ReplicasBackend, 1]]
+  Replica3: !And [!Condition Replica2, !Not [!Equals [!Ref ReplicasBackend, 2]]]
   Replica4: !And [!Condition Replica3, !Not [!Equals [!Ref ReplicasBackend, 3]]]
   Replica5: !And [!Condition Replica4, !Not [!Equals [!Ref ReplicasBackend, 4]]]
   Replica6: !Equals [!Ref ReplicasBackend, 6]
+  # Tercera EC2 (app-c) y sus replicas en el grupo de destinos.
+  Servidor3: !Equals [!Ref CantidadServidores, 3]
+  Servidor3Replica2: !And [!Condition Servidor3, !Condition Replica2]
+  Servidor3Replica3: !And [!Condition Servidor3, !Condition Replica3]
+  Servidor3Replica4: !And [!Condition Servidor3, !Condition Replica4]
+  Servidor3Replica5: !And [!Condition Servidor3, !Condition Replica5]
+  Servidor3Replica6: !And [!Condition Servidor3, !Condition Replica6]
 
 Resources:
   # ---------------------------------------------------------------- Red (sin NAT Gateway)
@@ -298,7 +334,59 @@ Resources:
         - { Key: Name, Value: !Sub "${NombreProyecto}-sg-sqlserver" }
         - { Key: Proyecto, Value: !Ref NombreProyecto }
 
-  # ---------------------------------------------------------------- S3 (respaldos .bak y archivos de despliegue)
+  SgRedis:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: ElastiCache Redis - solo desde las EC2
+      VpcId: !Ref Vpc
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 6379
+          ToPort: 6379
+          SourceSecurityGroupId: !Ref SgEc2
+          Description: Redis (TLS) desde las EC2
+      Tags:
+        - { Key: Name, Value: !Sub "${NombreProyecto}-sg-redis" }
+        - { Key: Proyecto, Value: !Ref NombreProyecto }
+
+  # ---------------------------------------------------------------- ElastiCache Redis (estado compartido entre servidores)
+  # Cache de lecturas pesadas (permisos, consultas a HIS) y contadores de intentos de login/throttle, que con
+  # varios servidores no pueden vivir en la memoria de cada proceso. No guarda datos que no se puedan perder:
+  # si Redis cae, la app vuelve a la memoria local (src/core/cache/shared_cache.py). Un solo nodo, sin replica.
+  GrupoSubredesRedis:
+    Type: AWS::ElastiCache::SubnetGroup
+    Properties:
+      Description: Subredes privadas de SICNA para Redis (2 AZ)
+      SubnetIds: [!Ref SubredPrivadaA, !Ref SubredPrivadaB]
+      Tags:
+        - { Key: Proyecto, Value: !Ref NombreProyecto }
+
+  Redis:
+    Type: AWS::ElastiCache::ReplicationGroup
+    DeletionPolicy: Delete
+    UpdateReplacePolicy: Delete
+    Properties:
+      ReplicationGroupId: !Sub "${NombreProyecto}-redis"
+      ReplicationGroupDescription: SICNA - cache de lectura y limites compartidos entre servidores
+      Engine: redis
+      EngineVersion: !Ref VersionRedis
+      CacheNodeType: !Ref ClaseRedis
+      NumCacheClusters: 1
+      AutomaticFailoverEnabled: false
+      MultiAZEnabled: false
+      CacheSubnetGroupName: !Ref GrupoSubredesRedis
+      SecurityGroupIds: [!Ref SgRedis]
+      Port: 6379
+      # TLS + AUTH: la contrasena la crea desplegar.ps1 en SSM (SecureString) y la app la recibe en REDIS_URL.
+      TransitEncryptionEnabled: true
+      AtRestEncryptionEnabled: true
+      AuthToken: !Sub "{{resolve:ssm-secure:${PrefijoSsm}/redis/auth-token}}"
+      SnapshotRetentionLimit: 0
+      AutoMinorVersionUpgrade: true
+      Tags:
+        - { Key: Proyecto, Value: !Ref NombreProyecto }
+
+  # ---------------------------------------------------------------- S3 (respaldos .bak, archivos de despliegue y evidencias)
   BucketRespaldos:
     Type: AWS::S3::Bucket
     DeletionPolicy: Delete
@@ -395,6 +483,8 @@ Resources:
       EngineVersion: !Ref VersionPostgres
       DBInstanceClass: !Ref ClaseRdsPostgres
       AllocatedStorage: "20"
+      # Crecimiento automatico del disco (RDS lo amplia solo cuando queda poco espacio; no se puede reducir).
+      MaxAllocatedStorage: 100
       StorageType: gp3
       StorageEncrypted: true
       DBName: sicna
@@ -410,6 +500,27 @@ Resources:
       DeletionProtection: false
       AutoMinorVersionUpgrade: true
       CopyTagsToSnapshot: true
+      EnablePerformanceInsights: false
+      Tags:
+        - { Key: Proyecto, Value: !Ref NombreProyecto }
+
+  # Replica de lectura (asincrona). Hereda motor, usuarios, cifrado y grupo de subredes de la principal.
+  RdsPostgresReplica:
+    Type: AWS::RDS::DBInstance
+    Condition: CrearReplicaLectura
+    DeletionPolicy: Delete
+    UpdateReplacePolicy: Delete
+    Properties:
+      DBInstanceIdentifier: !Sub "${NombreProyecto}-pg-lectura"
+      SourceDBInstanceIdentifier: !Ref RdsPostgres
+      DBInstanceClass: !Ref ClaseRdsPostgres
+      StorageType: gp3
+      MaxAllocatedStorage: 100
+      VPCSecurityGroups: [!Ref SgPostgres]
+      PubliclyAccessible: false
+      MultiAZ: false
+      DeletionProtection: false
+      AutoMinorVersionUpgrade: true
       EnablePerformanceInsights: false
       Tags:
         - { Key: Proyecto, Value: !Ref NombreProyecto }
@@ -471,6 +582,7 @@ Resources:
       LicenseModel: license-included
       DBInstanceClass: !Ref ClaseRdsSqlServer
       AllocatedStorage: "20"
+      MaxAllocatedStorage: 100
       StorageType: gp3
       StorageEncrypted: !If [CifrarSqlServerCond, true, false]
       # Usuario maestro: SOLO para restaurar BDHIS_PRUEBA y crear el login de solo lectura (Principio I).
@@ -499,6 +611,15 @@ Resources:
       Value: !GetAtt RdsPostgres.Endpoint.Address
       Description: DB_HOST (endpoint de la RDS PostgreSQL)
 
+  # SSM no admite valores vacios: sin replica vale "ninguna" (sicna.sh lo convierte en DB_READ_HOST vacio).
+  ParamDbReadHost:
+    Type: AWS::SSM::Parameter
+    Properties:
+      Name: !Sub "${PrefijoSsm}/config/db-read-host"
+      Type: String
+      Value: !If [CrearReplicaLectura, !GetAtt RdsPostgresReplica.Endpoint.Address, ninguna]
+      Description: DB_READ_HOST (endpoint de la replica de lectura de PostgreSQL)
+
   ParamMssqlHost:
     Type: AWS::SSM::Parameter
     Properties:
@@ -506,6 +627,22 @@ Resources:
       Type: String
       Value: !GetAtt RdsSqlServer.Endpoint.Address
       Description: MSSQL_HOST (endpoint de la RDS SQL Server)
+
+  ParamRedisHost:
+    Type: AWS::SSM::Parameter
+    Properties:
+      Name: !Sub "${PrefijoSsm}/config/redis-host"
+      Type: String
+      Value: !GetAtt Redis.PrimaryEndPoint.Address
+      Description: Endpoint primario de ElastiCache Redis (va en REDIS_URL con TLS)
+
+  ParamCantidadServidores:
+    Type: AWS::SSM::Parameter
+    Properties:
+      Name: !Sub "${PrefijoSsm}/config/cantidad-servidores"
+      Type: String
+      Value: !Ref CantidadServidores
+      Description: EC2 de la aplicacion; sicna.sh reparte entre ellas las conexiones a PostgreSQL
 
   ParamVpcCidr:
     Type: AWS::SSM::Parameter
@@ -572,6 +709,11 @@ Resources:
                 Effect: Allow
                 Action: [s3:GetObject]
                 Resource: !Sub "${BucketRespaldos.Arn}/deploy/*"
+              # Evidencias de reclamos (STORAGE_BACKEND=s3): las comparten todas las EC2. Solo este prefijo.
+              - Sid: EvidenciasReclamos
+                Effect: Allow
+                Action: [s3:GetObject, s3:PutObject, s3:DeleteObject]
+                Resource: !Sub "${BucketRespaldos.Arn}/evidencias/*"
               # Generador temporal de la prueba de carga (k6), que usa este mismo perfil: lee su script y
               # sube los resultados. En la cuenta del plan gratuito un rol creado aparte no se registraba en SSM.
               - Sid: PruebaDeCargaK6
@@ -598,9 +740,13 @@ Resources:
       LaunchTemplateData:
         MetadataOptions:
           HttpTokens: required
-          # 1 salto: los contenedores no alcanzan IMDS (no pueden tomar las credenciales del rol).
-          HttpPutResponseHopLimit: 1
+          # 2 saltos: los contenedores del backend alcanzan IMDS para tomar las credenciales del rol y escribir
+          # las evidencias en S3. frontend y api-lb tienen IP fija en la red de Docker y sicna.sh les bloquea
+          # 169.254.169.254 con iptables (DOCKER-USER): solo el backend puede pedir credenciales.
+          HttpPutResponseHopLimit: 2
           HttpEndpoint: enabled
+          # sicna.sh lee la etiqueta SicnaServidor (a, b, c) para nombrar sus replicas (X-Instance: a-backend-1).
+          InstanceMetadataTags: enabled
         # standard: sin cargos por creditos de CPU (la instancia T se ralentiza en vez de cobrar). Las
         # *-flex no usan creditos (base 40 % de CPU con picos al 100 %) y no admiten esta propiedad.
         CreditSpecification: !If
@@ -679,7 +825,10 @@ Resources:
           Tags:
             - { Key: Proyecto, Value: !Ref NombreProyecto }
 
-  InstanciaEc2:
+  # Una EC2 por zona (a: zona A, b: zona B, c: zona A otra vez). Identicas: misma plantilla, mismas imagenes
+  # y mismos parametros de SSM; solo cambia la etiqueta SicnaServidor. app-a ademas corre las migraciones y el
+  # seed (desplegar.ps1). Si una EC2 o su zona cae, el ALB sigue con las demas.
+  InstanciaEc2A:
     Type: AWS::EC2::Instance
     Properties:
       ImageId: !Ref AmiId
@@ -694,9 +843,51 @@ Resources:
           AssociatePublicIpAddress: true
           GroupSet: [!Ref SgEc2]
       Tags:
-        - { Key: Name, Value: !Sub "${NombreProyecto}-app" }
+        - { Key: Name, Value: !Sub "${NombreProyecto}-app-a" }
+        - { Key: SicnaServidor, Value: a }
         - { Key: Proyecto, Value: !Ref NombreProyecto }
-    DependsOn: [RutaInternet, ParamDbHost, ParamMssqlHost, ParamVpcCidr, ParamImagenBackend, ParamImagenFrontend, ParamReplicasBackend]
+    DependsOn: [RutaInternet, ParamDbHost, ParamDbReadHost, ParamMssqlHost, ParamRedisHost, ParamCantidadServidores, ParamVpcCidr, ParamImagenBackend, ParamImagenFrontend, ParamReplicasBackend]
+
+  InstanciaEc2B:
+    Type: AWS::EC2::Instance
+    Properties:
+      ImageId: !Ref AmiId
+      InstanceType: !Ref TipoInstanciaApp
+      IamInstanceProfile: !Ref PerfilEc2
+      LaunchTemplate:
+        LaunchTemplateId: !Ref PlantillaEc2
+        Version: !GetAtt PlantillaEc2.LatestVersionNumber
+      NetworkInterfaces:
+        - DeviceIndex: "0"
+          SubnetId: !Ref SubredPublicaB
+          AssociatePublicIpAddress: true
+          GroupSet: [!Ref SgEc2]
+      Tags:
+        - { Key: Name, Value: !Sub "${NombreProyecto}-app-b" }
+        - { Key: SicnaServidor, Value: b }
+        - { Key: Proyecto, Value: !Ref NombreProyecto }
+    DependsOn: [RutaInternet, ParamDbHost, ParamDbReadHost, ParamMssqlHost, ParamRedisHost, ParamCantidadServidores, ParamVpcCidr, ParamImagenBackend, ParamImagenFrontend, ParamReplicasBackend]
+
+  InstanciaEc2C:
+    Type: AWS::EC2::Instance
+    Condition: Servidor3
+    Properties:
+      ImageId: !Ref AmiId
+      InstanceType: !Ref TipoInstanciaApp
+      IamInstanceProfile: !Ref PerfilEc2
+      LaunchTemplate:
+        LaunchTemplateId: !Ref PlantillaEc2
+        Version: !GetAtt PlantillaEc2.LatestVersionNumber
+      NetworkInterfaces:
+        - DeviceIndex: "0"
+          SubnetId: !Ref SubredPublicaA
+          AssociatePublicIpAddress: true
+          GroupSet: [!Ref SgEc2]
+      Tags:
+        - { Key: Name, Value: !Sub "${NombreProyecto}-app-c" }
+        - { Key: SicnaServidor, Value: c }
+        - { Key: Proyecto, Value: !Ref NombreProyecto }
+    DependsOn: [RutaInternet, ParamDbHost, ParamDbReadHost, ParamMssqlHost, ParamRedisHost, ParamCantidadServidores, ParamVpcCidr, ParamImagenBackend, ParamImagenFrontend, ParamReplicasBackend]
 
   # ---------------------------------------------------------------- ALB
   Alb:
@@ -737,7 +928,9 @@ Resources:
       TargetGroupAttributes:
         - { Key: deregistration_delay.timeout_seconds, Value: "30" }
       Targets:
-        - { Id: !Ref InstanciaEc2, Port: 3000 }
+        - { Id: !Ref InstanciaEc2A, Port: 3000 }
+        - { Id: !Ref InstanciaEc2B, Port: 3000 }
+        - !If [Servidor3, { Id: !Ref InstanciaEc2C, Port: 3000 }, !Ref AWS::NoValue]
       Tags:
         - { Key: Proyecto, Value: !Ref NombreProyecto }
 
@@ -758,14 +951,27 @@ Resources:
       TargetGroupAttributes:
         - { Key: deregistration_delay.timeout_seconds, Value: "30" }
         - { Key: load_balancing.algorithm.type, Value: round_robin }
-      # Un destino por replica: el ALB reparte en round robin entre los puertos 8001..800N de la misma EC2.
+      # Un destino por replica de cada EC2: el ALB reparte en round robin entre los puertos 8001..800N de
+      # TODAS las EC2 (por defecto 3 EC2 x 1 backend = 3 destinos: app-a:8001, app-b:8001, app-c:8001).
       Targets:
-        - { Id: !Ref InstanciaEc2, Port: 8001 }
-        - { Id: !Ref InstanciaEc2, Port: 8002 }
-        - !If [Replica3, { Id: !Ref InstanciaEc2, Port: 8003 }, !Ref AWS::NoValue]
-        - !If [Replica4, { Id: !Ref InstanciaEc2, Port: 8004 }, !Ref AWS::NoValue]
-        - !If [Replica5, { Id: !Ref InstanciaEc2, Port: 8005 }, !Ref AWS::NoValue]
-        - !If [Replica6, { Id: !Ref InstanciaEc2, Port: 8006 }, !Ref AWS::NoValue]
+        - { Id: !Ref InstanciaEc2A, Port: 8001 }
+        - !If [Replica2, { Id: !Ref InstanciaEc2A, Port: 8002 }, !Ref AWS::NoValue]
+        - !If [Replica3, { Id: !Ref InstanciaEc2A, Port: 8003 }, !Ref AWS::NoValue]
+        - !If [Replica4, { Id: !Ref InstanciaEc2A, Port: 8004 }, !Ref AWS::NoValue]
+        - !If [Replica5, { Id: !Ref InstanciaEc2A, Port: 8005 }, !Ref AWS::NoValue]
+        - !If [Replica6, { Id: !Ref InstanciaEc2A, Port: 8006 }, !Ref AWS::NoValue]
+        - { Id: !Ref InstanciaEc2B, Port: 8001 }
+        - !If [Replica2, { Id: !Ref InstanciaEc2B, Port: 8002 }, !Ref AWS::NoValue]
+        - !If [Replica3, { Id: !Ref InstanciaEc2B, Port: 8003 }, !Ref AWS::NoValue]
+        - !If [Replica4, { Id: !Ref InstanciaEc2B, Port: 8004 }, !Ref AWS::NoValue]
+        - !If [Replica5, { Id: !Ref InstanciaEc2B, Port: 8005 }, !Ref AWS::NoValue]
+        - !If [Replica6, { Id: !Ref InstanciaEc2B, Port: 8006 }, !Ref AWS::NoValue]
+        - !If [Servidor3, { Id: !Ref InstanciaEc2C, Port: 8001 }, !Ref AWS::NoValue]
+        - !If [Servidor3Replica2, { Id: !Ref InstanciaEc2C, Port: 8002 }, !Ref AWS::NoValue]
+        - !If [Servidor3Replica3, { Id: !Ref InstanciaEc2C, Port: 8003 }, !Ref AWS::NoValue]
+        - !If [Servidor3Replica4, { Id: !Ref InstanciaEc2C, Port: 8004 }, !Ref AWS::NoValue]
+        - !If [Servidor3Replica5, { Id: !Ref InstanciaEc2C, Port: 8005 }, !Ref AWS::NoValue]
+        - !If [Servidor3Replica6, { Id: !Ref InstanciaEc2C, Port: 8006 }, !Ref AWS::NoValue]
       Tags:
         - { Key: Proyecto, Value: !Ref NombreProyecto }
 
@@ -879,17 +1085,36 @@ Outputs:
     Description: ARN del grupo de destinos del frontend
     Value: !Ref GrupoDestinosFrontend
   IdInstancia:
-    Description: Id de la EC2 (SSM Session Manager / Run Command)
-    Value: !Ref InstanciaEc2
+    Description: Id de la EC2 principal app-a (migraciones, seed, HIS; SSM Session Manager / Run Command)
+    Value: !Ref InstanciaEc2A
+  IdInstancias:
+    Description: Ids de todas las EC2 de la aplicacion, separados por coma (a,b[,c])
+    Value: !If
+      - Servidor3
+      - !Join [",", [!Ref InstanciaEc2A, !Ref InstanciaEc2B, !Ref InstanciaEc2C]]
+      - !Join [",", [!Ref InstanciaEc2A, !Ref InstanciaEc2B]]
+  CantidadServidores:
+    Description: EC2 de la aplicacion detras del ALB
+    Value: !Ref CantidadServidores
   TipoInstanciaApp:
-    Description: Tipo de la EC2 de la aplicacion
+    Description: Tipo de cada EC2 de la aplicacion
     Value: !Ref TipoInstanciaApp
   ReplicasBackend:
-    Description: Replicas del backend (backend-1..backend-N)
+    Description: Replicas del backend por EC2 (backend-1..backend-N)
     Value: !Ref ReplicasBackend
+  EndpointRedis:
+    Description: Endpoint primario de ElastiCache Redis (TLS, puerto 6379)
+    Value: !GetAtt Redis.PrimaryEndPoint.Address
+  IdRedis:
+    Description: Id del grupo de replicacion de ElastiCache
+    Value: !Ref Redis
   EndpointPostgres:
     Description: Endpoint de la RDS PostgreSQL (DB_HOST)
     Value: !GetAtt RdsPostgres.Endpoint.Address
+  EndpointPostgresLectura:
+    Condition: CrearReplicaLectura
+    Description: Endpoint de la replica de lectura de PostgreSQL (DB_READ_HOST)
+    Value: !GetAtt RdsPostgresReplica.Endpoint.Address
   EndpointSqlServer:
     Description: Endpoint de la RDS SQL Server (MSSQL_HOST)
     Value: !GetAtt RdsSqlServer.Endpoint.Address
@@ -905,6 +1130,10 @@ Outputs:
   IdRdsPostgres:
     Description: Identificador de la RDS PostgreSQL
     Value: !Ref RdsPostgres
+  IdRdsPostgresReplica:
+    Condition: CrearReplicaLectura
+    Description: Identificador de la replica de lectura de PostgreSQL
+    Value: !Ref RdsPostgresReplica
   IdRdsSqlServer:
     Description: Identificador de la RDS SQL Server
     Value: !Ref RdsSqlServer

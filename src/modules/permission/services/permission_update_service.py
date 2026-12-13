@@ -12,5 +12,5 @@ async def update(caller_id: UUID, permission: Permission, current: Permission) -
         await ensure_can_grant_code(caller_id, permission.code)
 
     result = await permissionRepository.update(permission)
-    invalidate_permission_cache()
+    await invalidate_permission_cache()
     return result

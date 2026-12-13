@@ -1,6 +1,6 @@
 ﻿<#
 .SYNOPSIS
-  Enciende las dos RDS y luego la EC2 de SICNA; los contenedores arrancan solos (restart: unless-stopped).
+  Enciende las dos RDS y luego las EC2 de SICNA; los contenedores arrancan solos (restart: unless-stopped).
 #>
 [CmdletBinding()]
 param([string]$NombrePila = 'sicna', [string]$Region = 'us-east-2')
@@ -20,18 +20,22 @@ foreach ($id in @($s.IdRdsPostgres, $s.IdRdsSqlServer)) {
         Write-Ok "${id}: encendiéndose"
     } else { Write-Info "${id}: $estado" }
 }
-foreach ($id in @($s.IdRdsPostgres, $s.IdRdsSqlServer)) {
+foreach ($id in @($s.IdRdsPostgres, $s['IdRdsPostgresReplica'], $s.IdRdsSqlServer | Where-Object { $_ })) {
     Write-Info "Esperando a $id (5-10 min)..."
     [void](Invoke-Aws -Argumentos @('rds', 'wait', 'db-instance-available', '--db-instance-identifier', $id) -Texto)
     Write-Ok "${id}: available"
 }
 
-Write-Paso 'Encendiendo la EC2'
-[void](Invoke-Aws -Argumentos @('ec2', 'start-instances', '--instance-ids', $s.IdInstancia) -Texto)
-[void](Invoke-Aws -Argumentos @('ec2', 'wait', 'instance-running', '--instance-ids', $s.IdInstancia) -Texto)
-Write-Ok "$($s.IdInstancia): running"
-Wait-SsmEnLinea $s.IdInstancia
-Invoke-SicnaEc2 -IdInstancia $s.IdInstancia -Accion 'arrancar' -TimeoutSeg 900
+$ids = Get-IdsInstancias $s
+Write-Paso "Encendiendo las $($ids.Count) EC2"
+[void](Invoke-Aws -Argumentos (@('ec2', 'start-instances', '--instance-ids') + $ids) -Texto)
+[void](Invoke-Aws -Argumentos (@('ec2', 'wait', 'instance-running', '--instance-ids') + $ids) -Texto)
+Write-Ok "$($ids -join ', '): running"
+# arrancar vuelve a poner el bloqueo de IMDS para frontend/api-lb (iptables se borra al reiniciar la EC2).
+foreach ($id in $ids) {
+    Wait-SsmEnLinea $id
+    Invoke-SicnaEc2 -IdInstancia $id -Accion 'arrancar' -TimeoutSeg 900
+}
 
 Write-Paso 'Comprobando la URL pública'
 $url = $s.UrlPublica.TrimEnd('/')

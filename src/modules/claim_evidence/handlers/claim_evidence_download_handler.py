@@ -1,6 +1,5 @@
-from fastapi.responses import FileResponse
-
 from ....core.http.error import error
+from ....core.http.file_download import download
 from ....core.http.uuid_param import InvalidUUIDError, parse_uuid
 from ..domain.claim_evidence_errors import ClaimEvidenceIntegrityError
 from ..services.claim_evidences_service import claimEvidenceService
@@ -14,8 +13,8 @@ async def download_claim_evidence_handler(claim_evidence_id: str, scope=None):
         if claim_evidence is None:
             return error(404, "Evidencia no encontrada", ValueError(f"claim_evidence_id={claim_evidence_id}"))
 
-        path = await claimEvidenceService.verified_path(claim_evidence)
-        return FileResponse(path, media_type=claim_evidence.mime_type, filename=claim_evidence.original_name)
+        content = await claimEvidenceService.verified_content(claim_evidence)
+        return download(content, claim_evidence.mime_type, claim_evidence.original_name)
 
     except InvalidUUIDError as err:
         return error(400, str(err), err)

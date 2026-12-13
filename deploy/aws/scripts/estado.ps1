@@ -1,6 +1,6 @@
 ﻿<#
 .SYNOPSIS
-  Estado de SICNA en AWS: salidas de la pila, EC2, RDS, salud de los destinos del ALB y costo del mes.
+  Estado de SICNA en AWS: salidas de la pila, EC2, Redis, RDS, salud de los destinos del ALB y costo del mes.
 #>
 [CmdletBinding()]
 param(
@@ -20,18 +20,27 @@ if ($null -eq $s) { Write-Aviso 'La pila no existe (nada desplegado o ya se borr
 Write-Info "Estado: $($s._Estado)"
 foreach ($k in ($s.Keys | Where-Object { $_ -ne '_Estado' } | Sort-Object)) { Write-Info ("{0,-24} {1}" -f $k, $s[$k]) }
 
-if ($s.ContainsKey('IdInstancia')) {
-    Write-Paso 'EC2'
-    $ec2 = Invoke-Aws -Argumentos @('ec2', 'describe-instances', '--instance-ids', $s.IdInstancia,
-        '--query', 'Reservations[0].Instances[0].{Estado:State.Name,Tipo:InstanceType,IpPublica:PublicIpAddress}') -Json
-    Write-Info "$($s.IdInstancia): $($ec2.Estado) ($($ec2.Tipo))"
-    $ssm = Invoke-Aws -Argumentos @('ssm', 'describe-instance-information', '--filters', "Key=InstanceIds,Values=$($s.IdInstancia)",
-        '--query', 'InstanceInformationList[0].PingStatus') -Texto -PermitirFallo
-    Write-Info "SSM: $ssm"
+$ids = Get-IdsInstancias $s
+if ($ids.Count -gt 0) {
+    Write-Paso "EC2 ($($ids.Count))"
+    foreach ($id in $ids) {
+        $ec2 = Invoke-Aws -Argumentos @('ec2', 'describe-instances', '--instance-ids', $id,
+            '--query', "Reservations[0].Instances[0].{Estado:State.Name,Tipo:InstanceType,Zona:Placement.AvailabilityZone,Nombre:Tags[?Key=='Name']|[0].Value}") -Json
+        $ssm = Invoke-Aws -Argumentos @('ssm', 'describe-instance-information', '--filters', "Key=InstanceIds,Values=$id",
+            '--query', 'InstanceInformationList[0].PingStatus') -Texto -PermitirFallo
+        Write-Info "$($ec2.Nombre) $id`: $($ec2.Estado) ($($ec2.Tipo), $($ec2.Zona)), SSM: $ssm"
+    }
+}
+
+if ($s['IdRedis']) {
+    Write-Paso 'ElastiCache Redis'
+    $rg = Invoke-Aws -Argumentos @('elasticache', 'describe-replication-groups', '--replication-group-id', $s.IdRedis,
+        '--query', 'ReplicationGroups[0].{Estado:Status,Nodo:CacheNodeType,Tls:TransitEncryptionEnabled}') -Json -PermitirFallo
+    if ($rg) { Write-Info "$($s.IdRedis): $($rg.Estado) ($($rg.Nodo), TLS: $($rg.Tls))" }
 }
 
 Write-Paso 'RDS'
-foreach ($id in @($s['IdRdsPostgres'], $s['IdRdsSqlServer'])) {
+foreach ($id in @($s['IdRdsPostgres'], $s['IdRdsPostgresReplica'], $s['IdRdsSqlServer'])) {
     if (-not $id) { continue }
     $db = Invoke-Aws -Argumentos @('rds', 'describe-db-instances', '--db-instance-identifier', $id,
         '--query', 'DBInstances[0].{Estado:DBInstanceStatus,Clase:DBInstanceClass,Motor:Engine,Version:EngineVersion}') -Json -PermitirFallo
@@ -39,11 +48,11 @@ foreach ($id in @($s['IdRdsPostgres'], $s['IdRdsSqlServer'])) {
 }
 
 Write-Paso 'Salud de los destinos del ALB'
-foreach ($tg in @(@{ N = 'api (backend-k en el puerto 8000+k)'; A = $s['GrupoDestinosApi'] }, @{ N = 'frontend (:3000)'; A = $s['GrupoDestinosFrontend'] })) {
+foreach ($tg in @(@{ N = 'api (backend-k en el puerto 8000+k de cada EC2)'; A = $s['GrupoDestinosApi'] }, @{ N = 'frontend (:3000 de cada EC2)'; A = $s['GrupoDestinosFrontend'] })) {
     if (-not $tg.A) { continue }
     $h = Invoke-Aws -Argumentos @('elbv2', 'describe-target-health', '--target-group-arn', $tg.A) -Json -PermitirFallo
     if ($h) {
-        $txt = ($h.TargetHealthDescriptions | ForEach-Object { "puerto $($_.Target.Port)=$($_.TargetHealth.State)" }) -join ', '
+        $txt = ($h.TargetHealthDescriptions | Sort-Object { $_.Target.Id }, { $_.Target.Port } | ForEach-Object { "$($_.Target.Id):$($_.Target.Port)=$($_.TargetHealth.State)" }) -join ', '
         Write-Info "$($tg.N): $txt"
     }
 }

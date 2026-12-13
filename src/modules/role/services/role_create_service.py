@@ -9,5 +9,5 @@ from ...permission.services.permission_user_has_service import invalidate_permis
 async def create(caller_id: UUID, role: Role) -> Role:
     await ensure_can_grant(caller_id, role.permission_ids)
     result = await roleRepository.create(role)
-    invalidate_permission_cache()
+    await invalidate_permission_cache()
     return result

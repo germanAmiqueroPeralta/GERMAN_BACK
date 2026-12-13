@@ -19,5 +19,5 @@ async def delete(caller_id: UUID, user_id: UUID) -> str:
     await ensure_can_manage(caller_id, current)
     result = await userRepository.delete(user_id)
     await sessionService.revoke_all_of_user(user_id, "user_deactivated")
-    invalidate_permission_cache()
+    await invalidate_permission_cache()
     return result

@@ -4,7 +4,7 @@ from datetime import date, datetime
 from typing import Optional
 from uuid import UUID
 
-from ....core.db.connection import get_connection
+from ....core.db.connection import get_connection, get_read_connection
 
 LOCK_KEY = 820_419_009  # pg advisory lock: un solo calculo a la vez, aunque haya varios workers
 
@@ -125,7 +125,7 @@ async def get_stats(
     package_id: Optional[UUID],
     facility_ids: Optional[list[int]] = None,
 ) -> dict:
-    conn = await get_connection()
+    conn = await get_read_connection()
     try:
         where, params = _child_filters(micro_red, facility_id, start=2 if package_id else 1, facility_ids=facility_ids)
         if package_id:
@@ -216,7 +216,7 @@ async def get_stats(
 
 
 async def get_summary(today: date, facility_ids: Optional[list[int]] = None) -> dict:
-    conn = await get_connection()
+    conn = await get_read_connection()
     try:
         level = LEVEL_SQL.format(due="due", done="done")
         where, params = _child_filters(None, None, start=2, alias="his_coverage_children", facility_ids=facility_ids)
@@ -240,7 +240,7 @@ async def get_summary(today: date, facility_ids: Optional[list[int]] = None) -> 
 
 
 async def get_facilities(facility_ids: Optional[list[int]] = None) -> list[dict]:
-    conn = await get_connection()
+    conn = await get_read_connection()
     try:
         rows = await conn.fetch(
             """
@@ -259,7 +259,7 @@ async def get_facilities(facility_ids: Optional[list[int]] = None) -> list[dict]
 async def get_children_coverage(documents: list[str]) -> dict[str, dict]:
     if not documents:
         return {}
-    conn = await get_connection()
+    conn = await get_read_connection()
     try:
         rows = await conn.fetch(
             "SELECT document_number, birth_condition, attentions, last_attention, due, done, overdue, coverage, level "
@@ -284,7 +284,7 @@ async def list_by_coverage(
     facility_ids: Optional[list[int]] = None,
 ) -> tuple[list[str], int]:
     """Documentos que cumplen el estado/condicion (ordenados: los mas atrasados primero) y el total."""
-    conn = await get_connection()
+    conn = await get_read_connection()
     try:
         where, params = _child_filters(micro_red, facility_id, facility_ids=facility_ids)
         clauses = [where]

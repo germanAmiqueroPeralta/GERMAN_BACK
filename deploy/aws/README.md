@@ -6,8 +6,8 @@ PowerShell desde Windows. **Ningún script se ejecuta contra AWS sin preguntarte
 
 ```
 deploy/aws/
-├── cloudformation/sicna.yaml          plantilla (red, EC2, ALB, CloudFront, RDS, S3, ECR, IAM)
-├── compose/                           lo que corre en la EC2 (se sube a s3://<bucket>/deploy/)
+├── cloudformation/sicna.yaml          plantilla (red, 2-3 EC2, ALB, CloudFront, Redis, RDS, S3, ECR, IAM)
+├── compose/                           lo que corre en cada EC2 (se sube a s3://<bucket>/deploy/)
 │   ├── docker-compose.ec2.yml         frontend + backend-1..backend-N (N = ReplicasBackend, 2-6) + api-lb
 │   ├── Caddyfile.api-lb               balanceador interno frontend -> backends
 │   ├── bin/sicna.sh                   preparar | migrar | arrancar | sembrar | his-restaurar | his-login | estado
@@ -27,28 +27,52 @@ deploy/aws/
          └──────────────┬───────────────┘
                         │ HTTP :80 (solo IPs de CloudFront: lista de prefijos administrada)
  VPC 10.20.0.0/16       │
- ┌──────────────────────▼──────────────────────────────────────────────┐
- │ ALB público (2 subredes públicas)   sin cabecera secreta -> 403       │
- │   /api, /api/*  -> grupo "api": EC2:8001 (backend-1) .. EC2:800N (backend-N)  GET /api = 200
- │   resto         -> grupo "frontend": EC2:3000                         GET / = 200-399
- │                                                                      │
- │  Subred pública A: EC2 m7i-flex.large (TipoInstanciaApp; AL2023, Docker Compose, swap 2 GB, sin SSH -> SSM)
- │  ┌──────────────────────────────────────────────────────────────┐   │
- │  │ frontend :3000 ──server actions──> api-lb (Caddy, 172.28.0.10:8080)│
- │  │                                     round robin + health check   │
- │  │                            ┌────────────┴────────────┐           │
- │  │          backend-1 :8001   backend-2 :8002   ...   backend-N :800N │
- │  │          (INSTANCE_ID)     (INSTANCE_ID)           (INSTANCE_ID)   │
- │  │                            └── volumen "evidencias" (UPLOAD_DIR) ─┘
- │  └──────────────┬───────────────────────────────┬───────────────┘   │
- │  Subredes privadas (sin salida a Internet, sin NAT)                   │
- │   RDS PostgreSQL db.t4g.micro (sicna)      RDS SQL Server Express db.t3.micro
- │   TLS obligatorio, solo desde la EC2       BDHIS_PRUEBA, login sicna_his_ro (db_datareader)
- └─────────────────────────────────────────────────────────────────────┘
-   S3 sicna-respaldos-<cuenta>: his/BDHIS_PRUEBA.bak (RDS lo lee vía SQLSERVER_BACKUP_RESTORE) y deploy/
+ ┌──────────────────────▼──────────────────────────────────────────────────────────┐
+ │ ALB público (2 zonas)   sin cabecera secreta -> 403                                │
+ │   /api, /api/*  -> grupo "api": app-a:8001, app-b:8001, app-c:8001 (1 backend por EC2)
+ │   resto         -> grupo "frontend": app-a:3000 + app-b:3000 + app-c:3000          │
+ │                                                                                    │
+ │  Zona A: EC2 app-a (t3.small)                Zona B: EC2 app-b (t3.small)          │
+ │  ┌───────────────────────────────┐           ┌───────────────────────────────┐    │
+ │  │ frontend -> api-lb (Caddy)     │           │ frontend -> api-lb (Caddy)     │    │
+ │  │ a-backend-1 (2 procesos)       │           │ b-backend-1 (2 procesos)       │    │
+ │  └───────┬───────────────┬───────┘           └───────┬───────────────┬───────┘    │
+ │  Zona A: EC2 app-c (t3.small): frontend, api-lb, c-backend-1 (igual a las otras)     │
+ │  Subredes privadas (sin salida a Internet, sin NAT)                               │
+ │   ElastiCache Redis cache.t4g.micro (TLS + AUTH): caché de lectura (permisos, HIS) │
+ │     y contadores de login/throttle compartidos por las dos EC2                     │
+ │   RDS PostgreSQL db.t4g.micro (sicna)      RDS SQL Server Express db.t3.micro      │
+ │   TLS obligatorio, solo desde las EC2      BDHIS_PRUEBA, login sicna_his_ro        │
+ └────────────────────────────────────────────────────────────────────────────────────┘
+   S3 sicna-respaldos-<cuenta>: evidencias/ (archivos de reclamos, compartidos por las EC2),
+      his/BDHIS_PRUEBA.bak (RDS lo lee vía SQLSERVER_BACKUP_RESTORE) y deploy/
    ECR sicna-back / sicna-front (se conservan las 3 últimas imágenes)
-   SSM Parameter Store /sicna/* (SecureString): secretos y contraseñas iniciales
+   SSM Parameter Store /sicna/* (SecureString): secretos, contraseña de Redis y contraseñas iniciales
 ```
+
+### Varios servidores: qué se comparte y dónde
+
+Con 2 o 3 EC2 detrás del ALB, una petición puede caer en cualquiera. Nada que deba verse igual en
+todas vive en la memoria o el disco de una sola:
+
+| Estado | Dónde vive | Sin esto |
+|---|---|---|
+| Datos de SICNA | RDS PostgreSQL | — |
+| Evidencias de reclamos (archivos) | S3 `evidencias/` (`STORAGE_BACKEND=s3`) | un archivo subido en app-a no se vería desde app-b |
+| Caché de permisos (30 s) | Redis; se invalida en todas al editar roles/permisos/usuarios | un rol editado en app-a seguiría viejo en app-b |
+| Caché de lecturas de HIS (meses, establecimientos, tablas) | Redis (5-10 min) | cada proceso de cada EC2 consultaría HIS por su cuenta |
+| Límite de intentos de login por IP, bloqueo de usuarios inexistentes, throttle | Redis | con N EC2 el límite real sería N veces el configurado |
+| Tareas de fondo (auditoría, cobertura HIS) | un solo proceso de todas las EC2 (advisory lock de PostgreSQL) | — |
+
+Si Redis no responde, la app sigue funcionando con la memoria de cada proceso (como antes) y lo
+reintenta a los 30 s (`src/core/cache/shared_cache.py`). Las conexiones a PostgreSQL se reparten entre
+todas las EC2: `sicna.sh` calcula el pool con `CantidadServidores x ReplicasBackend` (3 EC2 x 1 backend x 2 procesos -> 10 por proceso, 66 conexiones).
+
+`X-Instance` identifica servidor y réplica (`a-backend-3`, `b-backend-1`): la prueba de humo de
+`desplegar.ps1` comprueba que el ALB reparte entre las réplicas de **todas** las EC2.
+
+El backend usa el rol de la EC2 para S3 (IMDSv2 con 2 saltos). `sicna.sh` bloquea con iptables el acceso
+a IMDS desde el frontend y `api-lb` (IPs fijas 172.28.0.20 y .10), así solo el backend obtiene credenciales.
 
 ### Decisiones
 
@@ -162,19 +186,27 @@ aws ssm get-parameter --name /sicna/usuarios/usuario --with-decryption --query P
 
 | Recurso | USD/mes aprox. | Apagado (`apagar.ps1`) |
 |---|---:|---:|
-| EC2 m7i-flex.large (2 vCPU, 8 GB; por defecto) | 69,90 | 0 |
-| EBS gp3 20 GB | 1,60 | 1,60 |
+| 3 x EC2 t3.small (2 vCPU, 2 GB c/u; por defecto) | 45,55 | 0 |
+| 3 x EBS gp3 20 GB | 4,80 | 4,80 |
+| ElastiCache Redis cache.t4g.micro (no se puede detener) | 11,68 | 11,68 |
 | RDS PostgreSQL db.t4g.micro + 20 GB gp3 | 14,00 | 2,30 |
+| Réplica de lectura de PostgreSQL db.t4g.micro + 20 GB gp3 (opcional) | 14,00 | 14,00 |
 | RDS SQL Server Express db.t3.micro + 20 GB gp3 | ~19,00 | 2,30 |
 | Application Load Balancer (hora + LCU mínimas) | ~18,00 | ~16,50 |
-| IPv4 públicas (EC2 + 2 del ALB, US$ 0,005/h c/u) | 10,95 | 7,30 |
+| IPv4 públicas (3 EC2 + 2 del ALB, US$ 0,005/h c/u) | 18,25 | 7,30 |
 | CloudFront (capa gratuita: 1 TB, 10 M solicitudes) | 0 | 0 |
 | ECR (~1 GB), S3, SSM estándar, CloudWatch | ~0,50 | ~0,50 |
-| **Total** | **~US$ 134** (~US$ 4,50/día) | **~US$ 30** |
+| **Total** | **~US$ 146** (~US$ 4,85/día) | **~US$ 71** (~US$ 2,35/día) |
 
-Con `TipoInstanciaApp=t3.micro` la EC2 cuesta 7,59 y el total baja a **~US$ 72**. Con US$ 100 de créditos
-la configuración de la demo (m7i-flex.large) alcanza para ~3 semanas encendida 24/7; la mínima (t3.micro)
-para ~5-6 semanas. Apagar cuando no se usa alarga ambas. Los precios son aproximados: confírmalos en <https://calculator.aws/>. El precio por hora de
+**Réplica de lectura** (activada por defecto): los listados y estadísticas leen de `sicna-pg-lectura` (`DB_READ_HOST`). Con réplica, RDS no permite detener PostgreSQL, así que `apagar.ps1` deja encendidas la principal y la réplica. Sin ella (`desplegar.ps1 -SinReplica`): ~US$ 132 al mes y ~US$ 45 apagado. Si el plan gratuito rechaza la réplica al crear la pila, la creación falla completa: repítela con `-SinReplica`.
+
+**Disco:** las dos RDS crecen solas de 20 GB hasta 100 GB (`MaxAllocatedStorage`); solo se cobra lo asignado.
+
+Por defecto cada EC2 corre **un solo backend** (`ReplicasBackend=1`, 2 procesos de uvicorn). Para la prueba
+de carga se puede subir a `-TipoInstanciaApp m7i-flex.large -ReplicasBackend 4` (12 réplicas, ~US$ 296 al mes).
+Con `-CantidadServidores 2` se quita app-c. Con US$ 140 de créditos la configuración por defecto alcanza
+para **~1 mes** encendida 24/7: apágala (o bórrala) cuando no se use.
+Los precios son aproximados: confírmalos en <https://calculator.aws/>. El precio por hora de
 SQL Server Express y el de las RDS no se pudieron leer de las páginas de precios (son dinámicas).
 `estado.ps1` muestra el gasto real del mes (Cost Explorer cobra US$ 0,01 por consulta).
 

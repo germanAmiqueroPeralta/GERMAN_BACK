@@ -1,12 +1,14 @@
 """Lista de todos los ninos de HIS (paginada, con filtros), su exportacion y los conteos para el panel."""
 
 import csv
+import hashlib
 import io
 import time
 from dataclasses import dataclass
 from datetime import date, timedelta
 from typing import Optional
 
+from ....core.cache import shared_cache
 from ....core.security.territorial_scope import TerritorialScope
 from ..domain.his_domain import DOCUMENT_TYPES, as_date, clean, csv_cell, relationship_label
 from ..repositories import his_coverage_repository as coverage_repo
@@ -147,10 +149,27 @@ async def export_children(query: ListQuery, scope: Optional[TerritorialScope] = 
     return {"filename": f"ninos_his_{date.today().isoformat()}.csv", "content": out.getvalue(), "rows": exported}
 
 
+FACILITIES_CACHE_SECONDS = 300
+
+
 async def facilities(scope: Optional[TerritorialScope] = None) -> list[dict]:
     facility_ids = his_facilities(scope)
     if facility_ids == []:
         return []
+    if shared_cache.available():
+        # Lista de establecimientos con su conteo de ninos: cambia como mucho una vez al dia (calculo de
+        # cobertura) y se pide en cada carga de filtros. Clave por alcance territorial.
+        ids = "all" if facility_ids is None else hashlib.sha256(",".join(map(str, sorted(facility_ids))).encode()).hexdigest()[:24]
+        try:
+            return await shared_cache.read_through(
+                f"his:facilities:{ids}", FACILITIES_CACHE_SECONDS, lambda: _load_facilities(facility_ids)
+            )
+        except shared_cache.RedisUnavailable:
+            pass
+    return await _load_facilities(facility_ids)
+
+
+async def _load_facilities(facility_ids: Optional[list[int]]) -> list[dict]:
     rows = await coverage_repo.get_facilities(facility_ids)
     if rows:
         return rows
@@ -164,14 +183,27 @@ _month_cache: dict[str, tuple[float, dict]] = {}
 MONTH_CACHE_SECONDS = 600
 
 
-async def attentions_by_month() -> dict:
-    """{ "2026": [ene, feb, ...] } en vivo desde HIS, con 10 minutos de cache (la consulta recorre muchas filas)."""
-    cached = _month_cache.get("all")
-    if cached and time.monotonic() - cached[0] < MONTH_CACHE_SECONDS:
-        return cached[1]
+async def _load_attentions_by_month() -> dict:
     years: dict[str, list[int]] = {}
     for row in await population_repo.get_attentions_by_month(date.today()):
         years.setdefault(str(row["anio"]), [0] * 12)[row["mes"] - 1] = row["total"]
+    return years
+
+
+async def attentions_by_month() -> dict:
+    """{ "2026": [ene, feb, ...] } en vivo desde HIS, con 10 minutos de cache (la consulta recorre muchas filas).
+    Con Redis la cache la comparten todos los servidores: HIS recibe una consulta cada 10 min, no una por proceso."""
+    if shared_cache.available():
+        try:
+            return await shared_cache.read_through(
+                f"his:attentions-by-month:{date.today().isoformat()}", MONTH_CACHE_SECONDS, _load_attentions_by_month
+            )
+        except shared_cache.RedisUnavailable:
+            pass
+    cached = _month_cache.get("all")
+    if cached and time.monotonic() - cached[0] < MONTH_CACHE_SECONDS:
+        return cached[1]
+    years = await _load_attentions_by_month()
     _month_cache["all"] = (time.monotonic(), years)
     return years
 

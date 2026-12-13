@@ -1,5 +1,6 @@
 import time
 
+from ....core.cache import shared_cache
 from ....core.config.config import config
 from ....core.db.sqlserver import placeholders, sqlserver_fetch
 from ..domain.his_domain import HisChildOfGuardian, HisGuardian
@@ -11,17 +12,28 @@ _TABLES_TTL_SECONDS = 300
 _tables_cache: dict[str, tuple[bool, float]] = {}
 
 
+async def _query_guardian_tables() -> bool:
+    rows = await sqlserver_fetch(
+        "SELECT CASE WHEN OBJECT_ID('dbo.MAESTRO_APODERADO', 'U') IS NOT NULL "
+        "AND OBJECT_ID('dbo.PACIENTE_APODERADO', 'U') IS NOT NULL THEN 1 ELSE 0 END AS ok"
+    )
+    return bool(rows and rows[0]["ok"])
+
+
 async def has_guardian_tables() -> bool:
     key = f"{config.mssql_host}:{config.mssql_port}/{config.mssql_db}"
     cached = _tables_cache.get(key)
     if cached and time.monotonic() - cached[1] < _TABLES_TTL_SECONDS:
         return cached[0]
 
-    rows = await sqlserver_fetch(
-        "SELECT CASE WHEN OBJECT_ID('dbo.MAESTRO_APODERADO', 'U') IS NOT NULL "
-        "AND OBJECT_ID('dbo.PACIENTE_APODERADO', 'U') IS NOT NULL THEN 1 ELSE 0 END AS ok"
-    )
-    present = bool(rows and rows[0]["ok"])
+    present = None
+    if shared_cache.available():
+        try:
+            present = bool(await shared_cache.read_through(f"his:guardian-tables:{key}", _TABLES_TTL_SECONDS, _query_guardian_tables))
+        except shared_cache.RedisUnavailable:
+            pass
+    if present is None:
+        present = await _query_guardian_tables()
     _tables_cache[key] = (present, time.monotonic())
     return present
 

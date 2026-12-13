@@ -14,5 +14,5 @@ async def delete(caller_id: UUID, permission_id: UUID) -> str:
 
     await ensure_can_manage_permission(caller_id, current)
     result = await permissionRepository.delete(permission_id)
-    invalidate_permission_cache()
+    await invalidate_permission_cache()
     return result

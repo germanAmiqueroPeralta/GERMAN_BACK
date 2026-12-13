@@ -53,7 +53,7 @@ async def check_credentials(body: LoginRequest):
     user = await userService.get_by_username(body.username)
 
     if user is None:
-        locked_until = unknown_login_locked_until(body.username)
+        locked_until = await unknown_login_locked_until(body.username)
         if locked_until is not None:
             await userService.locked_until(NIL_USER)
             await log_auth_event("LOGIN_FAILED", None, "blocked", {"username": body.username, "reason": "locked"})
@@ -61,7 +61,7 @@ async def check_credentials(body: LoginRequest):
         await userService.locked_until(NIL_USER)
         burn_password_check(body.password)
         await userService.register_login_failure(NIL_USER, config.login_max_attempts, config.login_lock_minutes * 60)
-        locked_until = register_unknown_login_failure(body.username)
+        locked_until = await register_unknown_login_failure(body.username)
         await log_auth_event("LOGIN_FAILED", None, "failed", {"username": body.username, "reason": "unknown_user"})
         if locked_until is not None:
             await log_auth_event("ACCOUNT_LOCKED", None, "blocked", {"username": body.username})
@@ -92,7 +92,7 @@ async def check_credentials(body: LoginRequest):
 async def login_handler(request: Request, body: LoginRequest):
     try:
         set_audit_context(ip=client_ip(request), user_agent=request.headers.get("user-agent"))
-        if not allow_login_attempt(client_ip(request)):
+        if not await allow_login_attempt(client_ip(request)):
             await log_auth_event("LOGIN_FAILED", None, "blocked", {"username": body.username, "reason": "ip_rate_limit"})
             await alerts.scan_auth(None)
             return error(429, "Demasiados intentos de inicio de sesion, espera un minuto", ValueError("ip rate limit"))
@@ -133,7 +133,7 @@ async def mfa_login_handler(request: Request, body: MfaLoginRequest):
     try:
         ip = client_ip(request)
         set_audit_context(ip=ip, user_agent=request.headers.get("user-agent"))
-        if not allow_login_attempt(ip):
+        if not await allow_login_attempt(ip):
             return error(429, "Demasiados intentos de inicio de sesion, espera un minuto", ValueError("ip rate limit"))
         try:
             payload = decode_mfa_token(body.mfa_token)

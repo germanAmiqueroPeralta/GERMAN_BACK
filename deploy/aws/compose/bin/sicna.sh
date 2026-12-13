@@ -1,5 +1,7 @@
 #!/bin/bash
-# Operaciones de SICNA en la EC2. Lo invocan el user-data y desplegar.ps1 (SSM Run Command).
+# Operaciones de SICNA en cada EC2 de la aplicacion. Lo invocan el user-data y desplegar.ps1 (SSM Run Command).
+# Todas las EC2 son iguales; cada una sabe su nombre (a, b, c) por la etiqueta SicnaServidor (IMDS).
+# migrar, sembrar, his-restaurar e his-login se ejecutan solo en app-a (desplegar.ps1).
 #   sicna.sh preparar      lee /sicna/* de SSM -> env 0600, login en ECR, docker compose pull
 #   sicna.sh migrar        crea el rol sicna_app y aplica init.sql + migraciones (contenedor efimero)
 #   sicna.sh arrancar      preparar + docker compose up -d (backend-1..backend-N) + espera a que esten sanos
@@ -20,6 +22,28 @@ HIS_DB=BDHIS_PRUEBA
 HIS_LOGIN=sicna_his_ro
 MAX_REPLICAS=6
 
+# Nombre de esta EC2 (etiqueta SicnaServidor, leida por IMDSv2): va en INSTANCE_ID (X-Instance: a-backend-1).
+servidor_actual() {
+  local token nombre
+  token="$(curl -fsS -m 3 -X PUT http://169.254.169.254/latest/api/token -H 'X-aws-ec2-metadata-token-ttl-seconds: 60' 2>/dev/null || true)"
+  nombre="$(curl -fsS -m 3 -H "X-aws-ec2-metadata-token: $token" http://169.254.169.254/latest/meta-data/tags/instance/SicnaServidor 2>/dev/null || true)"
+  case "$nombre" in [a-z]) echo "$nombre" ;; *) echo app ;; esac
+}
+
+# IMDS (credenciales del rol) solo para el backend, que escribe las evidencias en S3: el frontend (172.28.0.20)
+# y api-lb (172.28.0.10) no lo necesitan y no deben poder pedirlo (p. ej. por un SSRF). Las reglas de
+# DOCKER-USER no se borran al reiniciar Docker pero si al reiniciar la EC2: se ponen en cada arranque.
+bloquear_imds() {
+  command -v iptables >/dev/null || dnf install -y -q iptables-nft
+  iptables -N DOCKER-USER 2>/dev/null || true
+  local ip
+  for ip in 172.28.0.10 172.28.0.20; do
+    iptables -C DOCKER-USER -s "$ip" -d 169.254.169.254 -j DROP 2>/dev/null \
+      || iptables -I DOCKER-USER -s "$ip" -d 169.254.169.254 -j DROP
+  done
+  echo "IMDS bloqueado para frontend y api-lb"
+}
+
 ssm_value() {
   aws ssm get-parameter --region "$REGION" --with-decryption --name "$PREFIJO_SSM/$1" \
     --query Parameter.Value --output text
@@ -29,9 +53,9 @@ write_env_files() {
   install -d -m 700 "$ENV_DIR"
   umask 077
   # Parametro SSM -> variable. Se leen con get-parameters (no se listan en la salida).
-  python3 - "$REGION" "$PREFIJO_SSM" "$ENV_DIR" <<'PY'
+  python3 - "$REGION" "$PREFIJO_SSM" "$ENV_DIR" "$(servidor_actual)" "$BUCKET" <<'PY'
 import json, os, subprocess, sys
-region, prefix, env_dir = sys.argv[1:4]
+region, prefix, env_dir, servidor, bucket = sys.argv[1:6]
 back = {
     "jwt-secret": "JWT_SECRET",
     "audit-chain-key": "AUDIT_CHAIN_KEY",
@@ -42,9 +66,11 @@ back = {
     "config/mssql-host": "MSSQL_HOST",
 }
 compose = {"config/imagen-backend": "IMAGEN_BACKEND", "config/imagen-frontend": "IMAGEN_FRONTEND", "config/vpc-cidr": "VPC_CIDR"}
-# Opcional: si falta (pila anterior a ReplicasBackend) se levantan 2 replicas, como antes.
-opcionales = ["config/replicas-backend"]
-names = [f"{prefix}/{k}" for k in (*back, *compose, *opcionales)]
+# Redis: se arma REDIS_URL (TLS + AUTH) con el endpoint y la contrasena; no se escriben por separado.
+redis = ["redis/auth-token", "config/redis-host"]
+# Opcionales: si faltan (pila anterior) se levantan 2 replicas y se asume 1 servidor, como antes.
+opcionales = ["config/replicas-backend", "config/cantidad-servidores", "config/db-read-host"]
+names = [f"{prefix}/{k}" for k in (*back, *compose, *redis, *opcionales)]
 # SSM GetParameters acepta como maximo 10 nombres por llamada: se piden en tandas.
 values = {}
 for i in range(0, len(names), 10):
@@ -53,24 +79,42 @@ for i in range(0, len(names), 10):
         check=True, capture_output=True, text=True,
     ).stdout
     values.update({p["Name"][len(prefix) + 1:]: p["Value"] for p in json.loads(out)["Parameters"]})
-missing = [m for m in (*back, *compose) if m not in values]
+missing = [m for m in (*back, *compose, *redis) if m not in values]
 if missing:
     sys.exit("Faltan parametros en SSM: " + ", ".join(f"{prefix}/{m}" for m in missing))
 for key, value in values.items():
     if "\n" in value or "\r" in value:
         sys.exit(f"El parametro {prefix}/{key} tiene saltos de linea")
 
+values["x/redis-url"] = f"rediss://:{values.pop('redis/auth-token')}@{values.pop('config/redis-host')}:6379/0"
+back["x/redis-url"] = "REDIS_URL"
+# Replica de lectura: vacio ("ninguna" o pila anterior) = la app lee de la principal.
+lectura = values.pop("config/db-read-host", "ninguna").strip()
+values["x/db-read-host"] = "" if lectura == "ninguna" else lectura
+back["x/db-read-host"] = "DB_READ_HOST"
+values.update({"x/servidor": servidor, "x/bucket": bucket, "x/region": region})
+compose.update({"x/servidor": "SERVIDOR", "x/bucket": "S3_BUCKET", "x/region": "AWS_REGION"})
+
 # ---- Dimensionamiento (no secreto): N replicas -> perfil de compose, lista de api-lb, pool y memoria.
 replicas = values.pop("config/replicas-backend", "2").strip()
-if not replicas.isdigit() or not 2 <= int(replicas) <= 6:
-    sys.exit(f"{prefix}/config/replicas-backend debe ser un entero de 2 a 6 (valor: {replicas!r})")
+if not replicas.isdigit() or not 1 <= int(replicas) <= 6:
+    sys.exit(f"{prefix}/config/replicas-backend debe ser un entero de 1 a 6 (valor: {replicas!r})")
 n = int(replicas)
+servidores = values.pop("config/cantidad-servidores", "1").strip()
+if not servidores.isdigit() or not 1 <= int(servidores) <= 3:
+    sys.exit(f"{prefix}/config/cantidad-servidores debe ser 1, 2 o 3 (valor: {servidores!r})")
+s = int(servidores)
 # 1 proceso de uvicorn por replica (ver docker-compose.ec2.yml): con 2 vCPU, N replicas ya son N procesos.
-workers = 1
+# Con 1 solo backend por EC2, ese backend usa 2 procesos para aprovechar las 2 vCPU.
+workers = 2 if n == 1 else 1
 # PostgreSQL db.t4g.micro: max_connections = DBInstanceClassMemory/9531392 ~ 85-110 (3 reservadas).
-# Presupuesto de 60 conexiones de pool para la app; el resto queda para la conexion del lider de cada
-# proceso (leader.py, fuera del pool), migraciones/seed (compose run) y administracion.
-pool = max(5, min(15, 60 // (n * workers)))
+# Presupuesto de 60 conexiones de pool para la app, repartido entre TODOS los procesos de TODAS las EC2;
+# el resto queda para la conexion del lider de cada proceso (leader.py, fuera del pool), migraciones/seed
+# (compose run) y administracion. 3 EC2 x 1 backend x 2 procesos = 6 procesos -> pool 10 (60 + 6 del lider).
+procesos = s * n * workers
+pool = max(3, min(15, 60 // procesos))
+if procesos * (pool + 1) > 75:
+    sys.exit(f"{s} servidores x {n} replicas = {procesos} procesos no caben en las conexiones de db.t4g.micro: usa menos replicas o una RDS mayor")
 with open("/proc/meminfo") as f:
     mem_mb = next(int(l.split()[1]) // 1024 for l in f if l.startswith("MemTotal:"))
 if mem_mb >= 3500:
@@ -81,7 +125,9 @@ if mem_mb >= 3500:
     mem_back = min(768, (mem_mb - mem_front - mem_lb - 1300) // n)
 else:
     # t3.micro / t3.small / t8i.*: los valores historicos (con 2 GB de swap).
-    mem_front, mem_lb, mem_back = 384, 64, 320
+    # Con 1 solo backend (2 procesos) en t3.small (2 GB) se le da el doble.
+    mem_front, mem_lb = 384, 64
+    mem_back = 640 if n == 1 and mem_mb >= 1800 else 320
 if mem_back < 256:
     sys.exit(f"{n} replicas no caben en {mem_mb} MB de RAM ({mem_back} MB por replica): usa menos replicas o una instancia mayor")
 values.update({
@@ -112,9 +158,9 @@ def write(path, mapping):
 write(os.path.join(env_dir, "back.env"), back)
 write(os.path.join(env_dir, "compose.env"), compose)
 print("archivos de entorno escritos (0600): back.env, compose.env")
-print(f"dimensionamiento: {n} replicas x {workers} proceso(s), pool PostgreSQL {pool}/proceso "
-      f"({n * workers * pool} + {n * workers} del lider), memoria backend {mem_back} MB c/u, "
-      f"frontend {mem_front} MB, api-lb {mem_lb} MB (RAM {mem_mb} MB)")
+print(f"servidor {servidor} (1 de {s}); dimensionamiento: {n} replicas x {workers} proceso(s), pool PostgreSQL "
+      f"{pool}/proceso ({n * workers * pool} + {n * workers} del lider en esta EC2; {procesos * (pool + 1)} en total), "
+      f"memoria backend {mem_back} MB c/u, frontend {mem_front} MB, api-lb {mem_lb} MB (RAM {mem_mb} MB)")
 PY
   umask 022
   cargar_dimension
@@ -128,7 +174,7 @@ leer_compose_env() {
 # COMPOSE_PROFILES se exporta ademas de estar en compose.env: asi cualquier version de compose activa rN.
 cargar_dimension() {
   REPLICAS="$(leer_compose_env REPLICAS_BACKEND)"
-  case "$REPLICAS" in [2-6]) ;; *) REPLICAS=2 ;; esac
+  case "$REPLICAS" in [1-6]) ;; *) REPLICAS=2 ;; esac
   export COMPOSE_PROFILES="r$REPLICAS"
 }
 
@@ -201,6 +247,7 @@ esperar_sanos() {
 arrancar() {
   preparar
   quitar_replicas_sobrantes
+  bloquear_imds
   "${COMPOSE[@]}" up -d --remove-orphans
   esperar_sanos
   echo "replicas activas: $(servicios_backend | tr '\n' ' ')(perfil $COMPOSE_PROFILES)"
@@ -261,7 +308,7 @@ his_login() {
 
 estado() {
   if [ -f "$ENV_DIR/compose.env" ]; then cargar_dimension; fi
-  echo "replicas configuradas: ${REPLICAS:-?} (perfil ${COMPOSE_PROFILES:-?})"
+  echo "servidor $(leer_compose_env SERVIDOR); replicas configuradas: ${REPLICAS:-?} (perfil ${COMPOSE_PROFILES:-?})"
   "${COMPOSE[@]}" ps
   free -m
   df -h / | tail -n 1

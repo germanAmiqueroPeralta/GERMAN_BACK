@@ -1,10 +1,14 @@
 ﻿<#
 .SYNOPSIS
-  Borra TODO SICNA de AWS: pila (VPC, EC2, ALB, CloudFront, RDS SIN snapshot final, IAM), bucket,
-  imágenes de ECR y parámetros /sicna/* de SSM. Irreversible: pide escribir el nombre de la pila.
+  Borra TODO SICNA de AWS: pila (VPC, EC2, ALB, CloudFront, Redis, RDS y réplica SIN snapshot final, IAM), bucket
+  (respaldos y evidencias), imágenes de ECR y parámetros /sicna/* de SSM. Irreversible: pide escribir el
+  nombre de la pila, o pasarlo en -ConfirmarNombre (sin pregunta interactiva, p. ej. desde otra herramienta).
+.EXAMPLE
+  .\borrar.ps1
+  .\borrar.ps1 -ConfirmarNombre sicna
 #>
 [CmdletBinding()]
-param([string]$NombrePila = 'sicna', [string]$Region = 'us-east-2', [switch]$ConservarParametros)
+param([string]$NombrePila = 'sicna', [string]$Region = 'us-east-2', [switch]$ConservarParametros, [string]$ConfirmarNombre)
 
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'comunes.ps1')
@@ -13,10 +17,10 @@ $id = Test-CredencialesAws
 
 Write-Paso "Se borrará en la cuenta $($id.Account) ($Region):"
 Write-Info "- Pila '$NombrePila' y todos sus recursos. Las bases de datos RDS se borran SIN snapshot (se pierden los datos)."
-Write-Info "- Bucket $NombrePila-respaldos-$($id.Account) (respaldo .bak y archivos de despliegue)"
+Write-Info "- Bucket $NombrePila-respaldos-$($id.Account) (respaldo .bak, archivos de despliegue y evidencias de reclamos)"
 Write-Info "- Imágenes de ECR $NombrePila-back y $NombrePila-front"
 if (-not $ConservarParametros) { Write-Info "- Parámetros de SSM bajo $($script:PrefijoSsm)/ (secretos y contraseñas iniciales)" }
-$respuesta = Read-Host "Escribe el nombre de la pila ($NombrePila) para confirmar"
+$respuesta = if ($ConfirmarNombre) { $ConfirmarNombre } else { Read-Host "Escribe el nombre de la pila ($NombrePila) para confirmar" }
 if ($respuesta -ne $NombrePila) { Write-Aviso 'Cancelado: no se borró nada.'; return }
 
 $s = Get-SalidasPila
@@ -36,7 +40,7 @@ if ($null -ne $s) {
         }
         Write-Ok "${repo}: $($digests.Count) imágenes borradas"
     }
-    Write-Paso "Borrando la pila '$NombrePila' (10-20 min: RDS y CloudFront tardan)"
+    Write-Paso "Borrando la pila '$NombrePila' (10-20 min: RDS, Redis y CloudFront tardan)"
     [void](Invoke-Aws -Argumentos @('cloudformation', 'delete-stack', '--stack-name', $NombrePila) -Texto)
     $ok = Invoke-Aws -Argumentos @('cloudformation', 'wait', 'stack-delete-complete', '--stack-name', $NombrePila) -Texto -PermitirFallo
     if ($null -eq $ok) { throw "La pila no se pudo borrar por completo: revisa los eventos en la consola de CloudFormation. $script:UltimoErrorAws" }
@@ -47,7 +51,9 @@ if ($null -ne $s) {
 
 if (-not $ConservarParametros) {
     Write-Paso "Borrando parámetros $($script:PrefijoSsm)/*"
-    $nombres = @(Invoke-Aws -Argumentos @('ssm', 'get-parameters-by-path', '--path', $script:PrefijoSsm, '--recursive', '--query', 'Parameters[].Name') -Json -PermitirFallo | Where-Object { $_ })
+    # PowerShell 5.1: ConvertFrom-Json devuelve el arreglo como UN objeto; se enumera desde una variable.
+    $lista = Invoke-Aws -Argumentos @('ssm', 'get-parameters-by-path', '--path', $script:PrefijoSsm, '--recursive', '--query', 'Parameters[].Name') -Json -PermitirFallo
+    $nombres = @($lista | ForEach-Object { $_ } | Where-Object { $_ })
     for ($i = 0; $i -lt $nombres.Count; $i += 10) {
         $lote = $nombres[$i..([Math]::Min($i + 9, $nombres.Count - 1))]
         [void](Invoke-Aws -Argumentos (@('ssm', 'delete-parameters', '--names') + $lote) -Texto)

@@ -22,5 +22,5 @@ async def update(caller_id: UUID, role: Role, current: Role) -> Role | None:
             raise AccessDeniedError("No puedes quitarle permisos a tu propio rol")
 
     result = await roleRepository.update(role)
-    invalidate_permission_cache()
+    await invalidate_permission_cache()
     return result

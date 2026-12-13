@@ -57,6 +57,8 @@ class Config:
     dbuser: str = os.getenv("DB_USER", "postgres")
     dbpassword: str = _secret("DB_PASSWORD")
     db_sslmode: str = os.getenv("DB_SSLMODE", "prefer").strip().lower()
+    # Replica de lectura (mismo puerto, base, usuario y TLS que la principal). Vacio = todo va a la principal.
+    db_read_host: str = os.getenv("DB_READ_HOST", "").strip()
     # Conexiones maximas del pool por proceso (worker) de uvicorn.
     db_pool_max_size: int = int(os.getenv("DB_POOL_MAX_SIZE", "15"))
 
@@ -86,6 +88,16 @@ class Config:
     client_ip_header: str = os.getenv("CLIENT_IP_HEADER", "").strip().lower()
 
     upload_dir: str = os.getenv("UPLOAD_DIR", "uploads")
+    # Donde se guardan las evidencias: "local" (UPLOAD_DIR) o "s3" (S3_BUCKET/S3_PREFIX; con varios
+    # servidores detras del ALB el disco de cada uno no sirve: un archivo subido en uno no se veria en otro).
+    storage_backend: str = os.getenv("STORAGE_BACKEND", "local").strip().lower()
+    s3_bucket: str = os.getenv("S3_BUCKET", "").strip()
+    s3_prefix: str = os.getenv("S3_PREFIX", "evidencias/").strip()
+    s3_region: str = os.getenv("S3_REGION", os.getenv("AWS_REGION", "")).strip()
+
+    # Redis (ElastiCache) compartido por todos los servidores: cache de lecturas y limites de intentos.
+    # Vacio = todo en memoria de cada proceso (desarrollo, pruebas, un solo servidor).
+    redis_url: str = _secret("REDIS_URL")
 
     mssql_host: str = os.getenv("MSSQL_HOST", "127.0.0.1")
     mssql_port: int = int(os.getenv("MSSQL_PORT", "1433"))
@@ -142,6 +154,11 @@ class Config:
             found.append(f"DB_SSLMODE debe ser uno de: {', '.join(SSL_MODES)}")
         elif self.is_production and not is_local(self.dbhost) and self.db_sslmode in ("disable", "prefer"):
             found.append("DB_SSLMODE debe ser require, verify-ca o verify-full si la BD esta en otro servidor")
+        elif (
+            self.is_production and self.db_read_host and not is_local(self.db_read_host)
+            and self.db_sslmode in ("disable", "prefer")
+        ):
+            found.append("DB_SSLMODE debe ser require, verify-ca o verify-full si la replica de lectura esta en otro servidor")
         if self.mssql_encryption not in MSSQL_ENCRYPTION_MODES:
             found.append(f"MSSQL_ENCRYPTION debe ser uno de: {', '.join(MSSQL_ENCRYPTION_MODES)}")
         elif self.is_production and not is_local(self.mssql_host) and self.mssql_encryption != "require":
@@ -158,6 +175,14 @@ class Config:
                 found.append("MFA_ENCRYPTION_KEY no es base64 valido")
         elif self.is_production:
             found.append("MFA_ENCRYPTION_KEY es obligatorio en produccion (python -m scripts.backup_key --generate sirve para crearla)")
+        if self.storage_backend not in ("local", "s3"):
+            found.append("STORAGE_BACKEND debe ser 'local' o 's3'")
+        elif self.storage_backend == "s3" and not self.s3_bucket:
+            found.append("S3_BUCKET es obligatorio con STORAGE_BACKEND=s3")
+        if self.redis_url and not self.redis_url.startswith(("redis://", "rediss://", "unix://")):
+            found.append("REDIS_URL debe empezar con redis://, rediss:// o unix://")
+        elif self.is_production and self.redis_url.startswith("redis://") and not is_local(self.redis_url.split("@")[-1].split(":")[0]):
+            found.append("REDIS_URL debe usar rediss:// (TLS) si Redis esta en otro servidor")
         if not INSTANCE_ID_PATTERN.fullmatch(self.instance_id) or _is_ip(self.instance_id):
             found.append("INSTANCE_ID solo admite letras, numeros, '.', '_' y '-' (maximo 64 caracteres) y no puede ser una IP")
         return found

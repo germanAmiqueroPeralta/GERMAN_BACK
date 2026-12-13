@@ -11,6 +11,7 @@ logging.Formatter.converter = time.gmtime
 
 import asyncio
 
+from src.core.cache import shared_cache
 from src.core.config.config import config
 from src.core.db import audit_chain
 from src.core.db.connection import close_pool, get_connection
@@ -44,12 +45,19 @@ async def lifespan(app: FastAPI):
     conn = await get_connection()
     await conn.close()
     try:
-        secure_existing_files()
+        secure_existing_files()  # solo en modo local; con S3 no hace nada
     except OSError as err:
         logger.error(f"No se pudieron ajustar los permisos de UPLOAD_DIR: {err}")
+    if config.redis_url:
+        if await shared_cache.ping():
+            logger.info("Redis conectado: cache de lectura y limites de intentos compartidos entre servidores")
+        else:
+            logger.warning("Redis configurado pero no responde: se usa la memoria de cada proceso hasta que vuelva")
+    logger.info(f"Evidencias en: {'S3 s3://' + config.s3_bucket + '/' + config.s3_prefix if config.storage_backend == 's3' else 'disco local (UPLOAD_DIR)'}")
     jobs = asyncio.create_task(run_as_leader(background_jobs))
     yield
     jobs.cancel()
+    await shared_cache.close()
     await close_pool()
 
 

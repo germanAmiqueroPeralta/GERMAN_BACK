@@ -18,5 +18,5 @@ async def delete(caller_id: UUID, role_id: UUID) -> str:
 
     await ensure_can_manage_role(caller_id, role)
     result = await roleRepository.delete(role_id)
-    invalidate_permission_cache()
+    await invalidate_permission_cache()
     return result

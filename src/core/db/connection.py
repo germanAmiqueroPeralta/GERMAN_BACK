@@ -1,5 +1,6 @@
 import asyncio
 import logging
+import time
 
 import asyncpg
 
@@ -22,6 +23,16 @@ AUDIT_KEYS = ("app.user_id", "app.device_id", "app.ip_address", "app.user_agent"
 _pool: asyncpg.Pool | None = None
 _pool_loop: asyncio.AbstractEventLoop | None = None
 _pool_lock: asyncio.Lock | None = None
+
+# Replica de lectura (DB_READ_HOST). Si no responde, las lecturas vuelven a la principal y no se
+# reintenta durante READ_BACKOFF_SECONDS (ninguna peticion espera a una replica caida mas de una vez).
+READ_TIMEOUT = 3
+READ_BACKOFF_SECONDS = 30
+
+_read_pool: asyncpg.Pool | None = None
+_read_pool_loop: asyncio.AbstractEventLoop | None = None
+_read_pool_lock: asyncio.Lock | None = None
+_read_down_until = 0.0
 
 
 async def _get_pool() -> asyncpg.Pool:
@@ -95,12 +106,68 @@ async def get_connection() -> PooledConnection:
 
 
 async def close_pool(timeout: float = 5) -> None:
-    """Cierra el pool al apagar; si alguna conexion no se devuelve a tiempo, lo termina (no bloquea el reinicio)."""
-    global _pool
-    pool, _pool = _pool, None
-    if pool is None:
-        return
+    """Cierra los pools al apagar; si alguna conexion no se devuelve a tiempo, lo termina (no bloquea el reinicio)."""
+    global _pool, _read_pool
+    pools = (_pool, _read_pool)
+    _pool, _read_pool = None, None
+    for pool in pools:
+        if pool is None:
+            continue
+        try:
+            await asyncio.wait_for(pool.close(), timeout)
+        except (asyncio.TimeoutError, Exception):
+            pool.terminate()
+
+
+async def _get_read_pool() -> asyncpg.Pool:
+    global _read_pool, _read_pool_loop, _read_pool_lock
+    loop = asyncio.get_running_loop()
+
+    if _read_pool_loop is not loop:
+        _read_pool, _read_pool_loop, _read_pool_lock = None, loop, asyncio.Lock()
+
+    if _read_pool is None:
+        async with _read_pool_lock:
+            if _read_pool is None:
+                _read_pool = await asyncpg.create_pool(
+                    host=config.db_read_host,
+                    database=config.dbname,
+                    user=config.dbuser,
+                    password=config.dbpassword,
+                    ssl=config.db_sslmode,
+                    timeout=READ_TIMEOUT,
+                    command_timeout=60,
+                    min_size=POOL_MIN_SIZE,
+                    max_size=POOL_MAX_SIZE,
+                    server_settings={"default_transaction_read_only": "on"},
+                )
+                logger.info("Replica de lectura conectada")
+    return _read_pool
+
+
+async def get_read_connection() -> PooledConnection:
+    """Conexion de solo lectura para consultas que toleran unos segundos de atraso (replica de lectura).
+
+    Sin DB_READ_HOST, o si la replica no responde, devuelve una conexion a la principal.
+    No usar para sesiones, permisos, autorizacion ni para releer lo que se acaba de escribir.
+    """
+    global _read_down_until
+    if not config.db_read_host or time.monotonic() < _read_down_until:
+        return await get_connection()
+
+    pool = conn = None
     try:
-        await asyncio.wait_for(pool.close(), timeout)
-    except (asyncio.TimeoutError, Exception):
-        pool.terminate()
+        pool = await _get_read_pool()
+        conn = await pool.acquire(timeout=READ_TIMEOUT)
+        await conn.execute("SELECT 1", timeout=READ_TIMEOUT)
+    except Exception as err:
+        if conn is not None:
+            conn.terminate()
+            await pool.release(conn)
+        _read_down_until = time.monotonic() + READ_BACKOFF_SECONDS
+        logger.warning(
+            "Replica de lectura no disponible, se usa la principal %s s: %s", READ_BACKOFF_SECONDS, type(err).__name__
+        )
+        return await get_connection()
+
+    return PooledConnection(pool, conn)

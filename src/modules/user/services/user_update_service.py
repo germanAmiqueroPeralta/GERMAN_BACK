@@ -55,5 +55,5 @@ async def update(caller_id: UUID, user: User, current: User) -> User | None:
         elif (user.blocked and not current.blocked) or (current.active and not user.active):
             await sessionService.revoke_all_of_user(current.id, "user_blocked" if user.blocked else "user_deactivated")
 
-    invalidate_permission_cache()
+    await invalidate_permission_cache()
     return updated

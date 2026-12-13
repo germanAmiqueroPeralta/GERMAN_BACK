@@ -1,7 +1,8 @@
-# SICNA en la EC2 (Amazon Linux 2023; TipoInstanciaApp, por defecto m7i-flex.large). Lo arranca bin/sicna.sh,
-# que antes escribe:
-#   /opt/sicna/env/back.env     (0600) secretos y endpoints leidos de SSM /sicna/*
-#   /opt/sicna/env/compose.env  (0600) IMAGEN_BACKEND / IMAGEN_FRONTEND / VPC_CIDR y el dimensionamiento:
+# SICNA en CADA EC2 de la aplicacion (Amazon Linux 2023; CantidadServidores EC2 iguales, por defecto
+# 3 x t3.small con 1 backend c/u). Lo arranca bin/sicna.sh, que antes escribe:
+#   /opt/sicna/env/back.env     (0600) secretos y endpoints leidos de SSM /sicna/* (incluye REDIS_URL)
+#   /opt/sicna/env/compose.env  (0600) IMAGEN_BACKEND / IMAGEN_FRONTEND / VPC_CIDR / SERVIDOR / S3_BUCKET /
+#                                      AWS_REGION y el dimensionamiento:
 #       COMPOSE_PROFILES=rN          N = /sicna/config/replicas-backend (ReplicasBackend de CloudFormation)
 #       API_UPSTREAMS                "backend-1:8000 ... backend-N:8000" (lista de api-lb)
 #       WEB_CONCURRENCY_BACKEND      procesos de uvicorn por replica
@@ -10,15 +11,20 @@
 #     Todos tienen valor por defecto (el de la t3.micro con 2 replicas) para que el archivo valga sin ellos.
 #
 #   ALB :3000            -> frontend   (Next.js; sus server actions llaman a http://api-lb:8080)
-#   ALB :8001 .. :800N   -> backend-1 .. backend-N (grupo de destinos "api", GET /api)
-#   frontend             -> api-lb (Caddy, round robin + health check) -> backend-1 .. backend-N
+#   ALB :8001 .. :800N   -> backend-1 .. backend-N de TODAS las EC2 (grupo de destinos "api", GET /api)
+#   frontend             -> api-lb (Caddy, round robin + health check) -> backend-1 .. backend-N de esta EC2
+#
+# Estado compartido entre EC2 (nada importante vive solo en una):
+#   - PostgreSQL y SQL Server: RDS. Las lecturas que toleran atraso van a la replica (DB_READ_HOST en back.env).
+#   - Redis (ElastiCache, REDIS_URL): cache de lecturas y limites de intentos de login/throttle.
+#   - Evidencias de reclamos: S3 (STORAGE_BACKEND=s3, s3://S3_BUCKET/evidencias/), con el rol de la EC2.
 #
 # Replicas: backend-1 y backend-2 siempre; backend-3..backend-6 se activan con perfiles acumulativos
 # (r3 activa backend-3; r4 activa backend-3 y backend-4; ... r6 activa las 6). Cada una tiene su
-# INSTANCE_ID (cabecera X-Instance) y su puerto 8000+k en la EC2.
+# INSTANCE_ID "<servidor>-backend-k" (cabecera X-Instance, p. ej. b-backend-3) y su puerto 8000+k en la EC2.
 #
 # Tareas de fondo (sellado/verificacion de auditoria, cobertura HIS): las ejecuta UN solo proceso de
-# todas las replicas, el que gana el advisory lock de PostgreSQL (src/core/db/leader.py); los demas
+# todas las replicas de TODAS las EC2, el que gana el advisory lock de PostgreSQL (src/core/db/leader.py); los demas
 # reintentan cada 60 s. No hace falta marcar una replica: el lider se elige solo y cambia si se cae.
 #
 # IP real del navegador (rate limit de login y auditoria):
@@ -48,7 +54,11 @@ x-backend-env: &backend-env
   MSSQL_USER: sicna_his_ro
   MSSQL_ENCRYPTION: require
   HIS_NETWORKS: HUAMANGA
-  UPLOAD_DIR: /app/uploads
+  # Evidencias en S3 (compartidas por todas las EC2). Credenciales: rol de la EC2 por IMDSv2 (2 saltos).
+  STORAGE_BACKEND: s3
+  S3_BUCKET: ${S3_BUCKET:?falta S3_BUCKET}
+  S3_PREFIX: evidencias/
+  AWS_REGION: ${AWS_REGION:?falta AWS_REGION}
   # VPC_CIDR (ALB) + subred de la red de Docker (api-lb). Admite IPs y rangos CIDR.
   TRUSTED_PROXIES: 127.0.0.1,::1,${VPC_CIDR:?falta VPC_CIDR},172.28.0.0/24
   CLIENT_IP_HEADER: cloudfront-viewer-address
@@ -62,8 +72,6 @@ x-backend: &backend
   restart: unless-stopped
   env_file:
     - ${SICNA_ENV_DIR:-/opt/sicna/env}/back.env
-  volumes:
-    - evidencias:/app/uploads
   read_only: true
   tmpfs:
     - /tmp:size=16m,mode=1777
@@ -80,14 +88,15 @@ services:
     <<: *backend
     environment:
       <<: *backend-env
-      INSTANCE_ID: backend-1
+      INSTANCE_ID: ${SERVIDOR:-app}-backend-1
     ports: ["8001:8000"]
 
   backend-2:
     <<: *backend
+    profiles: [r2, r3, r4, r5, r6]
     environment:
       <<: *backend-env
-      INSTANCE_ID: backend-2
+      INSTANCE_ID: ${SERVIDOR:-app}-backend-2
     ports: ["8002:8000"]
 
   backend-3:
@@ -95,7 +104,7 @@ services:
     profiles: [r3, r4, r5, r6]
     environment:
       <<: *backend-env
-      INSTANCE_ID: backend-3
+      INSTANCE_ID: ${SERVIDOR:-app}-backend-3
     ports: ["8003:8000"]
 
   backend-4:
@@ -103,7 +112,7 @@ services:
     profiles: [r4, r5, r6]
     environment:
       <<: *backend-env
-      INSTANCE_ID: backend-4
+      INSTANCE_ID: ${SERVIDOR:-app}-backend-4
     ports: ["8004:8000"]
 
   backend-5:
@@ -111,7 +120,7 @@ services:
     profiles: [r5, r6]
     environment:
       <<: *backend-env
-      INSTANCE_ID: backend-5
+      INSTANCE_ID: ${SERVIDOR:-app}-backend-5
     ports: ["8005:8000"]
 
   backend-6:
@@ -119,7 +128,7 @@ services:
     profiles: [r6]
     environment:
       <<: *backend-env
-      INSTANCE_ID: backend-6
+      INSTANCE_ID: ${SERVIDOR:-app}-backend-6
     ports: ["8006:8000"]
 
   api-lb:
@@ -127,7 +136,7 @@ services:
     restart: unless-stopped
     environment:
       # Replicas activas (las mismas que el perfil rN). El Caddyfile la expande en la lista de upstreams.
-      API_UPSTREAMS: ${API_UPSTREAMS:-backend-1:8000 backend-2:8000}
+      API_UPSTREAMS: ${API_UPSTREAMS:-backend-1:8000}
     volumes:
       - ./Caddyfile.api-lb:/etc/caddy/Caddyfile:ro
     read_only: true
@@ -145,7 +154,7 @@ services:
     mem_limit: ${MEM_API_LB:-64m}
     # Solo las replicas que siempre existen (depender de una de un perfil inactivo seria un error);
     # api-lb no necesita esperar a las demas: su health check las saca de rotacion hasta que respondan.
-    depends_on: [backend-1, backend-2]
+    depends_on: [backend-1]
     networks:
       sicna:
         ipv4_address: 172.28.0.10
@@ -168,7 +177,10 @@ services:
     mem_limit: ${MEM_FRONTEND:-384m}
     depends_on:
       api-lb: { condition: service_healthy }
-    networks: [sicna]
+    networks:
+      sicna:
+        # IP fija: sicna.sh le bloquea IMDS (169.254.169.254) con iptables; solo el backend usa el rol.
+        ipv4_address: 172.28.0.20
     logging:
       driver: json-file
       options: { max-size: 10m, max-file: "3" }
@@ -178,10 +190,5 @@ networks:
     ipam:
       config:
         - subnet: 172.28.0.0/24
-          # IPs dinamicas solo en .128-.255: la .10 de api-lb nunca se asigna a otro contenedor.
+          # IPs dinamicas solo en .128-.255: la .10 de api-lb y la .20 del frontend nunca se asignan a otro.
           ip_range: 172.28.0.128/25
-
-volumes:
-  # Evidencias de reclamos (UPLOAD_DIR) compartidas por todas las replicas. Vive SOLO en el disco de la EC2:
-  # si la EC2 se reemplaza (p. ej. al cambiar TipoInstanciaApp) se pierde (aceptable en la demo).
-  evidencias:

@@ -2,9 +2,9 @@ from uuid import UUID
 
 from asyncpg.exceptions import CheckViolationError
 from fastapi import Request, UploadFile
-from fastapi.responses import FileResponse
 
 from ....core.http.error import error
+from ....core.http.file_download import download
 from ....core.http.succes import success
 from ....core.http.uuid_param import InvalidUUIDError, parse_uuid
 from ...claim_evidence.domain.claim_evidence_domain import MAX_EVIDENCE_BYTES
@@ -48,8 +48,8 @@ async def portal_evidence_download_handler(request: Request, claim_evidence_id: 
         evidence = await portalService.get_evidence(
             UUID(request.state.user["sub"]), parse_uuid(claim_evidence_id, "claim_evidence_id")
         )
-        path = await claimEvidenceService.verified_path(evidence)
-        return FileResponse(path, media_type=evidence.mime_type, filename=evidence.original_name)
+        content = await claimEvidenceService.verified_content(evidence)
+        return download(content, evidence.mime_type, evidence.original_name)
 
     except InvalidUUIDError as err:
         return error(400, str(err), err)

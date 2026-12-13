@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, Query, Request
 
 from ...core.security.permission_guard import require_permission
 from ...core.security.territorial_scope import TerritorialScope
@@ -16,8 +16,14 @@ async def create_child(request: Request, body: ChildCreateRequest, scope: Territ
 
 
 @router.get("", dependencies=[Depends(require_permission("child.get"))])
-async def get_all_children(scope: TerritorialScope = Depends(territorial_scope)):
-    return await childHandler.get_all(scope)
+async def get_all_children(
+    page: int | None = Query(None, ge=0, le=100_000),
+    size: int | None = Query(None, ge=1, le=200),
+    q: str | None = Query(None, max_length=60),
+    facility_id: str | None = None,
+    scope: TerritorialScope = Depends(territorial_scope),
+):
+    return await childHandler.get_all(scope, page, size, q, facility_id)
 
 
 @router.get("/{child_id}", dependencies=[Depends(require_permission("child.get"))])

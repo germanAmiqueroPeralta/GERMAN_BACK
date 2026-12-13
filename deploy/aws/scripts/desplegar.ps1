@@ -1,14 +1,14 @@
 ﻿<#
 .SYNOPSIS
-  Despliega SICNA en AWS de punta a punta (CloudFormation + EC2 con Docker Compose + RDS).
+  Despliega SICNA en AWS de punta a punta (CloudFormation + N EC2 con Docker Compose + ALB + Redis + RDS).
 
 .DESCRIPTION
   1. Verifica requisitos (CLI de AWS con credenciales, Docker linux/amd64, sqlcmd y BDHIS_PRUEBA local).
   2. Muestra los recursos y el costo mensual estimado y pide confirmación (S/N) ANTES de crear nada.
   3. Genera los secretos y los guarda en SSM Parameter Store (SecureString, /sicna/...).
   4. Construye las imágenes (linux/amd64), crea/actualiza la pila y sube las imágenes a ECR.
-  5. En la EC2 (SSM Run Command): crea el rol sicna_app, migra, arranca y corre el seed --no-demo
-     (las contraseñas iniciales quedan en /sicna/usuarios/*).
+  5. En las EC2 (SSM Run Command): prepara todas; en app-a crea el rol sicna_app, migra y corre el seed
+     --no-demo (las contraseñas iniciales quedan en /sicna/usuarios/*); arranca los contenedores en todas.
   6. Respalda BDHIS_PRUEBA del SQL Server local, lo sube a S3, lo restaura en la RDS SQL Server y
      crea el login de solo lectura sicna_his_ro (db_datareader).
   7. Prueba de humo contra la URL de CloudFront.
@@ -18,24 +18,30 @@
   .\desplegar.ps1
   .\desplegar.ps1 -OmitirHis            # sin restaurar BDHIS_PRUEBA
   .\desplegar.ps1 -RehacerRespaldoHis   # vuelve a generar y subir el .bak (la RDS solo restaura si la base no existe)
-  .\desplegar.ps1 -SoloPlan                                          # m7i-flex.large con 4 réplicas (por defecto)
+  .\desplegar.ps1 -SoloPlan                                          # 3 x t3.small con 1 backend c/u (por defecto)
+  .\desplegar.ps1 -TipoInstanciaApp m7i-flex.large -ReplicasBackend 4 -SoloPlan   # 4 réplicas por EC2 (12 en total)
+  .\desplegar.ps1 -CantidadServidores 2 -SoloPlan                    # solo 2 EC2 detrás del ALB
   .\desplegar.ps1 -TipoInstanciaApp t3.micro -ReplicasBackend 2 -SoloPlan   # volver a la configuración mínima
 #>
 [CmdletBinding()]
 param(
     [string]$NombrePila = 'sicna',
     [string]$Region = 'us-east-2',
+    # EC2 de la aplicación detrás del ALB (app-a, app-b[, app-c]); todas iguales.
+    [ValidateSet(2, 3)][int]$CantidadServidores = 3,
     # Tipo de la EC2 de la aplicación (tipos x86_64 del plan gratuito; ver $TiposInstanciaApp en comunes.ps1).
     # Cambiarlo REEMPLAZA la EC2 (se pierde el volumen de evidencias; las RDS no se tocan).
     [ValidateSet('t3.micro', 't3.small', 't8i.micro', 't8i.small', 'c7i-flex.large', 'm7i-flex.large')]
-    [string]$TipoInstanciaApp = 'm7i-flex.large',
-    # Réplicas del backend (backend-1..backend-N): ALB, api-lb y docker compose.
-    [ValidateRange(2, 6)][int]$ReplicasBackend = 4,
+    [string]$TipoInstanciaApp = 't3.small',
+    # Réplicas del backend POR EC2 (backend-1..backend-N): ALB, api-lb y docker compose.
+    [ValidateRange(1, 6)][int]$ReplicasBackend = 1,
     [string]$InstanciaSqlLocal = '.',
     [string]$BaseHis = 'BDHIS_PRUEBA',
     [switch]$OmitirHis,
     [switch]$RehacerRespaldoHis,
     [switch]$OmitirImagenes,
+    # No crear la réplica de lectura de PostgreSQL (si la cuenta no la permite o para ahorrar ~US$ 14/mes).
+    [switch]$SinReplica,
     # Muestra recursos y costos y termina sin crear nada.
     [switch]$SoloPlan,
     # Obligatorio para crear: la persona ya aceptó el plan (no hay pregunta interactiva).
@@ -50,6 +56,8 @@ $inicio = Get-Date
 $maxReplicas = $script:TiposInstanciaApp[$TipoInstanciaApp].MaxReplicas
 if ($ReplicasBackend -gt $maxReplicas) { throw "$TipoInstanciaApp ($($script:TiposInstanciaApp[$TipoInstanciaApp].Ram)) admite hasta $maxReplicas réplicas; pediste $ReplicasBackend." }
 $replicasTxt = (1..$ReplicasBackend | ForEach-Object { "backend-$_" }) -join ', '
+$servidores = @('a', 'b', 'c')[0..($CantidadServidores - 1)]
+$totalReplicas = $CantidadServidores * $ReplicasBackend
 
 # ------------------------------------------------------------------ 1. Requisitos
 Write-Paso '1/8 Verificando requisitos'
@@ -83,12 +91,14 @@ Write-Paso "2/8 Recursos que se crearán en la cuenta (región $Region)"
 @(
     "Pila CloudFormation '$NombrePila' con:",
     '  - VPC 10.20.0.0/16: 2 subredes públicas + 2 privadas (2 zonas), Internet Gateway, SIN NAT Gateway',
-    "  - EC2 $TipoInstanciaApp ($($script:TiposInstanciaApp[$TipoInstanciaApp].Vcpu) vCPU, $($script:TiposInstanciaApp[$TipoInstanciaApp].Ram)) Amazon Linux 2023, sin SSH (SSM)",
-    "    Docker Compose: frontend, api-lb y $ReplicasBackend réplicas del backend ($replicasTxt; 1 proceso c/u)",
-    "  - Application Load Balancer público (solo acepta a CloudFront) + 2 grupos de destinos (api: puertos 8001-$(8000 + $ReplicasBackend))",
+    "  - $CantidadServidores EC2 $TipoInstanciaApp ($($script:TiposInstanciaApp[$TipoInstanciaApp].Vcpu) vCPU, $($script:TiposInstanciaApp[$TipoInstanciaApp].Ram) c/u) Amazon Linux 2023, sin SSH (SSM): $(($servidores | ForEach-Object { "app-$_" }) -join ', ') (repartidas en 2 zonas: a y c en la A, b en la B)",
+    "    Docker Compose en cada una: frontend, api-lb y $ReplicasBackend réplica(s) del backend ($replicasTxt; $(if ($ReplicasBackend -eq 1) { '2 procesos' } else { '1 proceso c/u' }))",
+    "  - Application Load Balancer público (solo acepta a CloudFront): reparte entre las $totalReplicas réplicas de las $CantidadServidores EC2 (puertos 8001-$(8000 + $ReplicasBackend) de cada una)",
+    '  - ElastiCache Redis cache.t4g.micro (privado, TLS + contraseña): caché de lectura y límites de login compartidos',
     '  - CloudFront con HTTPS https://xxxx.cloudfront.net',
-    '  - RDS PostgreSQL db.t4g.micro (20 GB gp3, privada) y RDS SQL Server Express db.t3.micro (20 GB gp3, privada)',
-    '  - Bucket S3 de respaldos, 2 repositorios ECR (sicna-back, sicna-front), roles IAM, parámetros SSM'
+    '  - RDS PostgreSQL db.t4g.micro (20 GB gp3, privada) y RDS SQL Server Express db.t3.micro (20 GB gp3, privada); el disco de ambas crece solo hasta 100 GB',
+    $(if ($SinReplica) { '  - SIN réplica de lectura (-SinReplica)' } else { '  - Réplica de lectura de PostgreSQL db.t4g.micro (privada): listados y estadísticas leen de ella' }),
+    '  - Bucket S3 de respaldos y evidencias de reclamos (evidencias/), 2 repositorios ECR, roles IAM, parámetros SSM'
 ) | ForEach-Object { Write-Info $_ }
 
 # Pila existente: qué cambia en la EC2 (solo lectura).
@@ -97,22 +107,25 @@ if ($pilaActual) {
     $tipoActual = ($pilaActual | Where-Object { $_.ParameterKey -in @('TipoInstanciaApp', 'TipoInstancia') } | Select-Object -First 1).ParameterValue
     $repActual = ($pilaActual | Where-Object { $_.ParameterKey -eq 'ReplicasBackend' } | Select-Object -First 1).ParameterValue
     if (-not $repActual) { $repActual = '2' }
-    Write-Info "Pila actual: EC2 $tipoActual con $repActual réplicas  ->  nueva: EC2 $TipoInstanciaApp con $ReplicasBackend réplicas"
-    if ($tipoActual -ne $TipoInstanciaApp -or -not ($pilaActual | Where-Object { $_.ParameterKey -eq 'TipoInstanciaApp' })) {
-        Write-Aviso 'La EC2 se REEMPLAZA (cambia el tipo y/o la plantilla de lanzamiento): instancia y disco nuevos.'
+    $srvActual = ($pilaActual | Where-Object { $_.ParameterKey -eq 'CantidadServidores' } | Select-Object -First 1).ParameterValue
+    if (-not $srvActual) { $srvActual = '1' }
+    Write-Info "Pila actual: $srvActual x EC2 $tipoActual con $repActual réplicas  ->  nueva: $CantidadServidores x EC2 $TipoInstanciaApp con $ReplicasBackend réplicas"
+    if ($srvActual -eq '1' -or $tipoActual -ne $TipoInstanciaApp) {
+        Write-Aviso 'Las EC2 se REEMPLAZAN (de 1 a varias EC2 y/o cambia el tipo): instancias y discos nuevos.'
         Write-Aviso '  Se conservan las RDS (PostgreSQL y BDHIS_PRUEBA), SSM, ECR, S3, ALB y CloudFront (misma URL).'
-        Write-Aviso '  Se pierde el volumen Docker de evidencias de reclamos (archivos adjuntos) de la EC2 actual.'
+        Write-Aviso '  Las evidencias que estaban en el disco de la EC2 anterior NO se migran a S3.'
         Write-Aviso '  La API no responde desde que CloudFormation cambia los destinos del ALB hasta que termina el paso 7 (~10-15 min).'
-    } elseif ([string]$repActual -ne [string]$ReplicasBackend) {
-        Write-Info 'Misma EC2: solo cambian el grupo de destinos, el grupo de seguridad y el parámetro SSM de réplicas.'
+    } elseif ([string]$repActual -ne [string]$ReplicasBackend -or [string]$srvActual -ne [string]$CantidadServidores) {
+        Write-Info 'Mismas EC2: cambian los destinos del ALB, el grupo de seguridad y los parámetros SSM (se agrega o quita app-c).'
     }
 }
-$costos = Get-EstimacionCostos -TipoInstancia $TipoInstanciaApp
+$costos = Get-EstimacionCostos -TipoInstancia $TipoInstanciaApp -CantidadServidores $CantidadServidores -ReplicaLectura (-not $SinReplica)
 Write-Host ''
 $costos | Format-Table @{ Label = 'Recurso'; Expression = { $_.Recurso } }, @{ Label = 'USD/mes (aprox.)'; Expression = { '{0,8:N2}' -f $_.UsdMes }; Align = 'Right' } -AutoSize | Out-String | Write-Host
 $total = ($costos | Measure-Object -Property UsdMes -Sum).Sum
 Write-Host ("  Total estimado: ~US$ {0:N0} al mes encendido 24/7 (~US$ {1:N2} por día)." -f $total, ($total / 30)) -ForegroundColor Yellow
-Write-Info 'Se descuenta de los créditos del plan gratuito. Apagado (apagar.ps1) sigue costando ~US$ 1 por día (ALB, IPv4, discos).'
+Write-Info 'Se descuenta de los créditos del plan gratuito. Apagado (apagar.ps1) sigue costando ~US$ 1,5 por día (ALB, IPv4, discos y Redis, que no se puede detener).'
+if (-not $SinReplica) { Write-Info 'Con réplica de lectura, AWS no deja detener PostgreSQL: apagado cuesta ~US$ 2,4 por día.' }
 Write-Info 'Precios on-demand aproximados; verifica en https://calculator.aws/ y configura un presupuesto (ver README).'
 if ($SoloPlan) { Write-Ok 'Solo plan: no se creó ni cambió nada.'; return }
 if (-not $Confirmado) { Write-Aviso 'Falta -Confirmado: no se creó nada. Revisa el plan (-SoloPlan) y vuelve a ejecutar con -Confirmado.'; exit 2 }
@@ -127,6 +140,8 @@ Set-ParametroSeguro -Relativo $script:Ssm.DbAppPassword -Valor (New-ClaveAlfanum
 Set-ParametroSeguro -Relativo $script:Ssm.MssqlAdminPass -Valor (New-ClaveAlfanumerica 32) -SoloSiNoExiste -Descripcion 'SICNA SQL Server maestro (solo restaurar/crear login)'
 Set-ParametroSeguro -Relativo $script:Ssm.MssqlAppPass -Valor (New-ClaveAlfanumerica 32) -SoloSiNoExiste -Descripcion 'SICNA SQL Server sicna_his_ro (solo lectura)'
 Set-ParametroSeguro -Relativo $script:Ssm.OrigenSecreto -Valor (New-TextoAleatorio 32) -SoloSiNoExiste -Descripcion 'SICNA cabecera X-Origin-Verify CloudFront->ALB'
+# AUTH de ElastiCache: 16-128 caracteres imprimibles sin @ " / (alfanumérica: también va sin escapar en REDIS_URL).
+Set-ParametroSeguro -Relativo $script:Ssm.RedisToken -Valor (New-ClaveAlfanumerica 48) -SoloSiNoExiste -Descripcion 'SICNA contraseña AUTH de ElastiCache Redis'
 Write-Ok 'Secretos listos (no se muestran)'
 
 # ------------------------------------------------------------------ 4. Versiones y datos de la región
@@ -180,8 +195,10 @@ $parametros = @(
     @{ ParameterKey = 'PrefijoSsm'; ParameterValue = $script:PrefijoSsm },
     @{ ParameterKey = 'ImagenBackend'; ParameterValue = $imagenBack },
     @{ ParameterKey = 'ImagenFrontend'; ParameterValue = $imagenFront },
+    @{ ParameterKey = 'CantidadServidores'; ParameterValue = [string]$CantidadServidores },
     @{ ParameterKey = 'TipoInstanciaApp'; ParameterValue = $TipoInstanciaApp },
     @{ ParameterKey = 'ReplicasBackend'; ParameterValue = [string]$ReplicasBackend },
+    @{ ParameterKey = 'ReplicaLectura'; ParameterValue = $(if ($SinReplica) { 'false' } else { 'true' }) },
     @{ ParameterKey = 'VersionPostgres'; ParameterValue = $versionPg },
     @{ ParameterKey = 'VersionSqlServer'; ParameterValue = $versionSql },
     @{ ParameterKey = 'VersionMayorSqlServer'; ParameterValue = $mayorSql },
@@ -203,7 +220,7 @@ try {
         $espera = 'stack-create-complete'
     } else {
         if ($existente._Estado -match '_IN_PROGRESS$') { throw "La pila está en estado $($existente._Estado); espera a que termine." }
-        # Antes de actualizar: si la EC2 se reemplaza, su user-data arranca con estos archivos (compose de N
+        # Antes de actualizar: si una EC2 se reemplaza o se crea, su user-data arranca con estos archivos (compose de N
         # réplicas y sicna.sh nuevos) y no con los de la versión anterior. Se vuelven a subir en el paso 6.
         if ($existente.BucketRespaldos) {
             [void](Invoke-Aws -Argumentos @('s3', 'sync', (Join-Path $script:DirAws 'compose'), "s3://$($existente.BucketRespaldos)/deploy/", '--delete',
@@ -260,15 +277,16 @@ Write-Info 'Subiendo archivos de despliegue (compose, Caddyfile, scripts) a S3..
 Write-Ok "Archivos en s3://$($salidas.BucketRespaldos)/deploy/"
 
 # ------------------------------------------------------------------ 7. EC2: migraciones, arranque y seed
+# app-a (IdInstancia) migra y siembra UNA vez; luego todas arrancan (el esquema ya está listo para todas).
 $idInstancia = $salidas.IdInstancia
-Write-Paso "7/8 Preparando la EC2 $idInstancia por SSM (sin SSH)"
-Wait-SsmEnLinea $idInstancia
-Write-Ok 'Instancia en línea en SSM'
-Invoke-SicnaEc2 -IdInstancia $idInstancia -Accion 'preparar' -TimeoutSeg 1200
+$idsInstancias = Get-IdsInstancias $salidas
+Write-Paso "7/8 Preparando las $($idsInstancias.Count) EC2 por SSM (sin SSH): $($idsInstancias -join ', ')"
+foreach ($id in $idsInstancias) { Wait-SsmEnLinea $id; Write-Ok "$id en línea en SSM" }
+foreach ($id in $idsInstancias) { Invoke-SicnaEc2 -IdInstancia $id -Accion 'preparar' -TimeoutSeg 1200 }
 Invoke-SicnaEc2 -IdInstancia $idInstancia -Accion 'migrar' -TimeoutSeg 900
-Invoke-SicnaEc2 -IdInstancia $idInstancia -Accion 'arrancar' -TimeoutSeg 900
+foreach ($id in $idsInstancias) { Invoke-SicnaEc2 -IdInstancia $id -Accion 'arrancar' -TimeoutSeg 900 }
 Invoke-SicnaEc2 -IdInstancia $idInstancia -Accion 'sembrar' -TimeoutSeg 600
-Write-Ok 'Migraciones, contenedores y seed --no-demo listos'
+Write-Ok "Migraciones y seed --no-demo (en app-a) y contenedores en las $($idsInstancias.Count) EC2 listos"
 
 # ------------------------------------------------------------------ 7b. BDHIS_PRUEBA
 if (-not $OmitirHis) {
@@ -314,14 +332,14 @@ do {
     $salud = Invoke-Aws -Argumentos @('elbv2', 'describe-target-health', '--target-group-arn', $salidas.GrupoDestinosApi,
         '--query', 'TargetHealthDescriptions[].{P:Target.Port,E:TargetHealth.State}') -Json -PermitirFallo
     $sanos = @($salud | Where-Object { $_.E -eq 'healthy' }).Count
-    if ($sanos -ge $ReplicasBackend) { break }
+    if ($sanos -ge $totalReplicas) { break }
     Start-Sleep -Seconds 10
 } while ((Get-Date) -lt $limiteSanos)
-Write-Info "Destinos sanos en el grupo api del ALB: $sanos de $ReplicasBackend ($((@($salud) | Sort-Object P | ForEach-Object { "$($_.P)=$($_.E)" }) -join ', '))"
+Write-Info "Destinos sanos en el grupo api del ALB: $sanos de $totalReplicas ($((@($salud) | Sort-Object P | ForEach-Object { "$($_.P)=$($_.E)" }) -join ', '))"
 $instancias = @{}
 $fallos = 0
-# Round robin del ALB entre N destinos: con 4 peticiones por réplica cada una debería aparecer al menos una vez.
-$intentos = [Math]::Max(10, 4 * $ReplicasBackend)
+# Round robin del ALB entre todos los destinos: con 4 peticiones por réplica cada una debería aparecer al menos una vez.
+$intentos = [Math]::Max(10, 4 * $totalReplicas)
 for ($i = 1; $i -le $intentos; $i++) {
     try {
         $resp = Invoke-WebRequest -Uri "$url/api" -UseBasicParsing -TimeoutSec 20 -Headers @{ 'Cache-Control' = 'no-cache' }
@@ -331,10 +349,10 @@ for ($i = 1; $i -le $intentos; $i++) {
     } catch { $fallos++; Write-Aviso "GET /api falló: $($_.Exception.Message)" }
 }
 if ($fallos -eq 0) { Write-Ok "GET /api -> 200 en $intentos de $intentos peticiones" } else { Write-Aviso "GET /api falló $fallos de $intentos veces" }
-$esperadas = 1..$ReplicasBackend | ForEach-Object { "backend-$_" }
+$esperadas = foreach ($srv in $servidores) { 1..$ReplicasBackend | ForEach-Object { "$srv-backend-$_" } }
 $faltantes = @($esperadas | Where-Object { -not $instancias.ContainsKey($_) })
 $reparto = ($instancias.GetEnumerator() | Sort-Object Key | ForEach-Object { "$($_.Key)=$($_.Value)" }) -join ', '
-if ($faltantes.Count -eq 0) { Write-Ok "Balanceo entre las $ReplicasBackend réplicas: $reparto" }
+if ($faltantes.Count -eq 0) { Write-Ok "Balanceo entre las $totalReplicas réplicas de las $CantidadServidores EC2: $reparto" }
 else { Write-Aviso "X-Instance vista: $reparto; faltan $($faltantes -join ', ') (¿destino aún 'initial'/'unhealthy' en el ALB? ver estado.ps1)" }
 try {
     $login = Invoke-WebRequest -Uri "$url/login" -UseBasicParsing -TimeoutSec 30

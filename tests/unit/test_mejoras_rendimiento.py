@@ -15,7 +15,7 @@ from src.modules.portal.services import portal_overview_service as portal
 # ---------- Cache de permisos ----------
 
 @pytest.fixture
-def permission_queries(monkeypatch):
+async def permission_queries(monkeypatch):
     calls = []
 
     async def user_codes(user_id):
@@ -23,9 +23,9 @@ def permission_queries(monkeypatch):
         return frozenset({"child.get", "child.post"})
 
     monkeypatch.setattr(permissionRepository, "user_codes", user_codes)
-    perms.invalidate_permission_cache()
+    await perms.invalidate_permission_cache()
     yield calls
-    perms.invalidate_permission_cache()
+    await perms.invalidate_permission_cache()
 
 
 async def test_permisos_se_consultan_una_vez_y_se_reutilizan(permission_queries):
@@ -55,7 +55,7 @@ async def test_el_cache_expira(permission_queries, monkeypatch):
 async def test_invalidar_obliga_a_consultar_de_nuevo(permission_queries):
     user = uuid4()
     await perms.user_has(user, "child.get")
-    perms.invalidate_permission_cache()
+    await perms.invalidate_permission_cache()
     await perms.user_has(user, "child.get")
     assert len(permission_queries) == 2
 
